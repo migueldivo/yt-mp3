@@ -101,3 +101,10 @@ def test_updates_need_consent_and_a_skipped_one_is_not_offered_again(win, monkey
     release = {"info": {"version": "9999.1.3"}}
     check(False)  # a newer version is offered again
     assert len(offers) == 3
+
+
+def test_long_folder_does_not_stretch_the_window(win):
+    win.folder = "/Users/someone/" + "x" * 200
+    win.show_folder()
+    assert win.minimumSizeHint().width() <= 640
+    assert win.folder_label.toolTip() == win.folder

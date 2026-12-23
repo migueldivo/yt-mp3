@@ -6,7 +6,7 @@ from PySide6.QtCore import QObject, QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QPalette
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
-    QHeaderView, QLabel, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
     QRadioButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 from yt_dlp.utils import DownloadCancelled
@@ -108,9 +108,10 @@ class Window(QWidget):
         self.qualities, self.quality_row = self.choices(
             [(name, f"{name} ({kbps} kbps)") for name, kbps in downloader.QUALITIES.items()],
             self.settings.value("quality", "Medium"))
-        self.folder_label = QLabel()
-        self.folder_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.folder_label.setWordWrap(True)
+        # Not a label: long paths would be cut off or stretch the window
+        self.folder_label = QLineEdit(readOnly=True, frame=False)
+        self.folder_label.setStyleSheet("background: transparent")
+        self.folder_label.setAccessibleName("Save folder")
         change = QPushButton("Choose…")
         change.setAccessibleName("Choose the save folder")
         change.clicked.connect(self.choose_folder)
@@ -212,6 +213,7 @@ class Window(QWidget):
 
     def show_folder(self):
         self.folder_label.setText(self.folder or "You'll choose a folder when you download")
+        self.folder_label.setToolTip(self.folder)
         self.show_files.setEnabled(bool(self.folder))
 
     def choose_folder(self):
