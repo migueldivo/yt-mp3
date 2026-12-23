@@ -10,7 +10,10 @@ A small Mac app that saves the audio of YouTube videos and playlists as MP3 or W
 Use it only for videos you have the right to download. YouTube's Terms of Service limit
 downloading, and most videos are protected by copyright.
 
-To install the app, see [INSTALL.md](INSTALL.md).
+**[Download yt-mp3](https://github.com/migueldivo/yt-mp3/releases/latest)** for Macs with an Intel
+processor and macOS 13 or newer. There is no Apple Silicon (M1 or later) version yet.
+
+Get the `.dmg` file from that page, then follow the [install guide](INSTALL.md).
 
 ## Why not use an online converter?
 
