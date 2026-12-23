@@ -73,3 +73,54 @@ def test_cancel_saves_nothing(tmp_path):
     with pytest.raises(DownloadCancelled):
         downloader.download(Item("a", "A", 1), tmp_path, "mp3", "Low", print, lambda: True)
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("title, song, artist", [
+    ("Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)", "Never Gonna Give You Up", "Rick Astley"),
+    ("Calvin Harris, Dua Lipa - One Kiss (Official Video)", "One Kiss", "Calvin Harris, Dua Lipa"),
+    ("Luis Fonsi - Despacito ft. Daddy Yankee", "Despacito", "Luis Fonsi, Daddy Yankee"),
+    ("A feat. B - Song (feat. C) [Official Audio]", "Song", "A, B, C"),
+    ("Queen – Bohemian Rhapsody (Official Video Remastered)", "Bohemian Rhapsody", "Queen"),
+    ("Jay-Z - 99 Problems | Official Video", "99 Problems", "Jay-Z"),
+    ("A - Song (Official Visualiser)", "Song", "A"),
+    ("A - Song (Offical Audio) [HD]", "Song", "A"),
+    ("A - Song Official Music Video", "Song", "A"),
+    ("A - Song - Official Video (4K)", "Song", "A"),
+    ("A - Song (Official Remix)", "Song (Remix)", "A"),
+    ("A - Song (Cover Version) [Official Video]", "Song (Cover Version)", "A"),
+    ("A - Song (Live Video)", "Song (Live)", "A"),
+    ("A - Song (Live at Wembley Stadium, London, 12 July 1986) (Official Video)",
+     "Song (Live at Wembley Stadium, London, 12 July 1986)", "A"),
+    ("A - Song (Official Live Video at Wembley, 1986)", "Song (Live at Wembley, 1986)", "A"),
+    ("A - Song ft. B - Live in Paris 12/07/2019 | Official Video", "Song - Live in Paris 12/07/2019", "A, B"),
+    ("A - Song feat. B Live at Glastonbury 2019", "Song Live at Glastonbury 2019", "A, B"),
+    ("A - Song | Live at Glastonbury 2019", "Song | Live at Glastonbury 2019", "A"),
+    ("A - Song (B feat. C acoustic cover)", "Song (B feat. C acoustic cover)", "A"),
+    ("A - The Official Song", "The Official Song", "A"),
+    ("Lana Del Rey - Video Games", "Video Games", "Lana Del Rey"),
+    ("A - Song (B Remix)", "Song (B Remix)", "A"),
+    ("Hello - The Channel", "Hello", "The Channel"),
+    ("Hello (Lyrics)", "Hello", "The Channel"),
+    ("(Official Video)", "(Official Video)", "The Channel"),
+    ("Left and Right", "Left and Right", "The Channel"),
+])
+def test_song_and_artist_from_a_music_title(title, song, artist):
+    info = {"title": title, "channel": "The Channel", "categories": ["Music"]}
+    assert downloader.song_and_artist(info) == (song, artist)
+
+
+def test_song_and_artist_from_other_details():
+    catalogue = {"title": "x", "track": "Song - Live", "artists": ["A", "B"], "channel": "A - Topic"}
+    assert downloader.song_and_artist(catalogue) == ("Song - Live", "A, B")
+    film = {"title": "Big Buck Bunny - Short Film", "channel": "Blender", "categories": ["Film & Animation"]}
+    assert downloader.song_and_artist(film) == ("Big Buck Bunny - Short Film", "Blender")
+    assert downloader.song_and_artist({"title": "Song", "channel": "A - Topic", "categories": ["Music"]}) == ("Song", "A")
+    assert downloader.song_and_artist({}) == ("", "")
+
+
+def test_file_name():
+    song = {"title": "A/B - Song (Live in Rome, 2019) [Official Video]", "channel": "A", "categories": ["Entertainment"]}
+    assert downloader.file_name(song) == "Song (Live in Rome, 2019) - A⧸B"
+    assert downloader.file_name({"title": "x", "track": "Song", "artists": ["A", "B"]}) == "Song - A, B"
+    film = {"title": "Big Buck Bunny - Short Film", "channel": "Blender", "categories": ["Film & Animation"]}
+    assert downloader.file_name(film) == "Big Buck Bunny - Short Film"

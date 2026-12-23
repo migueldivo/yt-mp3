@@ -4,7 +4,7 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
 
 ROOT = Path(SPECPATH).parent
-NAME = "yt-music-saver"
+NAME = "yt-mp3"
 VERSION = "1.0.0"
 
 # A future yt-dlp may import standard modules that today's doesn't, so ship them all
@@ -43,6 +43,6 @@ BUNDLE(
     files,
     name=f"{NAME}.app",
     version=VERSION,
-    bundle_identifier="io.github.migueldivo.yt-music-saver",
+    bundle_identifier="io.github.migueldivo.yt-mp3",
     info_plist={"LSMinimumSystemVersion": "13.0", "NSHighResolutionCapable": True},
 )

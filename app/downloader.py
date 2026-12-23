@@ -13,6 +13,22 @@ from yt_dlp.utils import DownloadCancelled, match_filter_func, sanitize_filename
 QUALITIES = {"Low": 96, "Medium": 128, "High": 192}
 WAV_BYTES_PER_SECOND = 44100 * 2 * 2  # 44.1 kHz, stereo, 16-bit
 HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
+# Words about the upload, not the song, such as "(Official Video)" or "[4K]"
+_EXTRA = re.compile(
+    r"\b(?:offici?al|(?:(?:music|lyrics?)\s+)?(?:video|audio|visuali[sz]er)|lyrics?|m/?v|h[dq]|4k|ncs)\b", re.I)
+# Words that name a different recording, which has to stay in the name
+_VERSION = re.compile(
+    r"\b(?:live|remix|mix|acoustic|cover|version|edit|unplugged|instrumental|karaoke|demo|sessions?"
+    r"|concert|extended|mashup|bootleg|slowed|sped)\b", re.I)
+# The parts of a title that can hold them: (…), […], "| …" and a plain "Official … Video" at the end
+_PART = re.compile(
+    r"\s*(?:[(\[][^)\]]*[)\]]|\|[^|()\[\]]*"
+    r"|(?:\s[-–—])?\s(?:offici?al\b[^()\[\]|]*|music\s+|lyrics?\s+)\b(?:video|audio|visuali[sz]er)\b[^()\[\]|]*"
+    r"(?=[(\[|]|$))", re.I)
+# "(feat. B)" or "ft. B", but not one in the middle of a bracket, such as "(A feat. B cover)"
+_FEATURING = re.compile(
+    r"\s*(?:[(\[]|(?![^(\[]*[)\]]))\b(?:ft|feat|featuring)\b\.?\s+([^()\[\]|]+?)(?:[)\]]|(?=\s+(?:[-–—(\[|]|live\b)|$))", re.I)
+_MUSIC_TITLE = re.compile(r"\boffici?al\s+(?:(?:music|lyrics?)\s+)?(?:video|audio|visuali[sz]er)\b", re.I)
 LIVE_MESSAGE = "This is a live or upcoming video. Try again once it has finished."
 
 
@@ -118,6 +134,48 @@ def safe_name(title):
     return name or "Untitled"
 
 
+def _without_extras(title):
+    def clean(part):
+        if not _EXTRA.search(part[0]):
+            return part[0]
+        if not _VERSION.search(part[0]):
+            return ""
+        # "(Official Live Video at Wembley, 1985)" becomes "(Live at Wembley, 1985)"
+        rest = " ".join(_EXTRA.sub("", part[0]).split()).strip(" -–—,:|()[]")
+        return "" if rest.lower() == "version" else f" ({rest})"
+
+    return _PART.sub(clean, title).strip() or title
+
+
+def _is_music(info):
+    return bool("Music" in (info.get("categories") or []) or info.get("track")
+                or _MUSIC_TITLE.search(info.get("title") or ""))
+
+
+def song_and_artist(info):
+    """Names for the file and its tags, from yt-dlp's details about a video."""
+    if info.get("track") and info.get("artists"):  # YouTube's own music catalogue
+        return info["track"], ", ".join(info["artists"])
+    title = info.get("title") or ""
+    channel = re.sub(r"( - Topic|VEVO)$", "", info.get("channel") or info.get("uploader") or "")
+    if not _is_music(info):
+        return title, channel
+    song, artist = _without_extras(title), channel
+    parts = re.split(r"\s+[-–—]\s+", song, maxsplit=1)
+    if len(parts) == 2 and all(parts):
+        artist, song = parts
+        if song.casefold() == channel.casefold():  # "Song - Artist"
+            artist, song = song, artist
+    guests = _FEATURING.findall(artist) + _FEATURING.findall(song)
+    names = [_FEATURING.sub("", artist), *guests]
+    return _FEATURING.sub("", song).strip() or song, ", ".join(n.strip() for n in names if n.strip())
+
+
+def file_name(info):
+    song, artist = song_and_artist(info)
+    return safe_name(f"{song} - {artist}" if _is_music(info) and artist else song)
+
+
 def free_path(folder, name, ext):
     """A path that does not exist yet, so nothing already saved is overwritten."""
     path = folder / f"{name}.{ext}"
@@ -146,32 +204,40 @@ def download(item, destination, fmt, quality, on_progress, cancelled):
         elif total:
             on_progress(min(status.get("downloaded_bytes", 0) / total, 0.99))
 
+    convert = ["-ar", "44100", "-ac", "2"]
+
+    def add_tags(status):  # yt-dlp reads convert after this, when the conversion starts
+        if status["status"] == "started" and "-metadata" not in convert:
+            for key, value in zip(("title", "artist"), song_and_artist(status["info_dict"])):
+                convert.extend(["-metadata", f"{key}={value}".replace("\0", "")])
+
     check()
     # Work in a hidden folder on the same disk: a cancelled or failed download leaves
     # nothing behind, and the final rename can't produce a half-written file
-    with tempfile.TemporaryDirectory(dir=destination, prefix=".yt-music-saver-") as tmp:
+    with tempfile.TemporaryDirectory(dir=destination, prefix=".yt-mp3-") as tmp:
         options = _options(
             format="bestaudio/best",
             noplaylist=True,
             outtmpl=str(Path(tmp) / "audio.%(ext)s"),
             match_filter=match_filter_func("!is_live"),
             progress_hooks=[hook],
+            postprocessor_hooks=[add_tags],
             postprocessors=[{
                 "key": "FFmpegExtractAudio",
                 "preferredcodec": fmt,
                 "preferredquality": None if fmt == "wav" else str(QUALITIES[quality]),
             }],
-            postprocessor_args={"extractaudio": ["-ar", "44100", "-ac", "2"]},
+            postprocessor_args={"extractaudio": convert},
         )
         with yt_dlp.YoutubeDL(options) as ydl:
-            ydl.extract_info(f"https://www.youtube.com/watch?v={item.id}")
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={item.id}")
         check()
         result = Path(tmp) / f"audio.{fmt}"
         if not result.exists():
             raise AppError(LIVE_MESSAGE)
         folder = Path(destination) / item.folder
         folder.mkdir(parents=True, exist_ok=True)
-        return result.rename(free_path(folder, safe_name(item.title), fmt))
+        return result.rename(free_path(folder, file_name(info), fmt))
 
 
 # First match wins, so specific messages come before general ones

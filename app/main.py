@@ -28,7 +28,7 @@ def main():
     from app.window import Window
 
     app = QApplication(sys.argv)
-    app.setApplicationName("yt-music-saver")
+    app.setApplicationName("yt-mp3")
     window = Window()
     window.show()
     window.start()

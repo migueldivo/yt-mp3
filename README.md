@@ -1,10 +1,11 @@
-# yt-music-saver
+# yt-mp3
 
 A small Mac app that saves the audio of YouTube videos and playlists as MP3 or WAV files.
 
 - Add one link, several links or a playlist
 - See the size before you download, for each format and quality
 - Choose where the files go
+- Songs are named "Song - Artist", and both names are filled in for your music app
 
 Use it only for videos you have the right to download. YouTube's Terms of Service limit
 downloading, and most videos are protected by copyright.

@@ -50,7 +50,7 @@ class Signals(QObject):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.settings = QSettings("yt-music-saver", "yt-music-saver")
+        self.settings = QSettings("yt-mp3", "yt-mp3")
         self.items = []
         self.problems = []
         self.found = {}  # (url, whole playlist) -> items, so links are looked up once
@@ -81,7 +81,7 @@ class Window(QWidget):
     # Layout
 
     def build(self):
-        self.setWindowTitle("yt-music-saver")
+        self.setWindowTitle("yt-mp3")
         self.resize(640, 760)
 
         self.links = QPlainTextEdit(tabChangesFocus=True)

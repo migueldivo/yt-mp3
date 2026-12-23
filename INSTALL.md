@@ -1,14 +1,14 @@
-# Installing yt-music-saver
+# Installing yt-mp3
 
 You need a Mac with macOS 13 or newer.
 
 ## Install
 
 1. Open the `.dmg` file.
-2. Drag **yt-music-saver** onto the **Applications** folder.
-3. Open **Applications** and double-click **yt-music-saver**. Your Mac will say it can't check the app. Click **Done**.
+2. Drag **yt-mp3** onto the **Applications** folder.
+3. Open **Applications** and double-click **yt-mp3**. Your Mac will say it can't check the app. Click **Done**.
 4. Open the Apple menu  → **System Settings** → **Privacy & Security**.
-5. Scroll down to **Security** and click **Open Anyway** next to yt-music-saver.
+5. Scroll down to **Security** and click **Open Anyway** next to yt-mp3.
 6. Enter your Mac password and click **Open Anyway** again.
 
 You only do this once. The message appears because the app isn't registered with Apple.

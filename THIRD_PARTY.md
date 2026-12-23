@@ -1,6 +1,6 @@
 # Third-party software
 
-yt-music-saver itself is under the [MIT license](LICENSE). The packaged app also includes the
+yt-mp3 itself is under the [MIT license](LICENSE). The packaged app also includes the
 software below, each under its own license. None of it was modified.
 
 The full license texts are in [packaging/licenses](packaging/licenses). They also come with the
@@ -26,7 +26,7 @@ To use your own FFmpeg or LAME, change [packaging/tools.sh](packaging/tools.sh),
 build commands, and run `packaging/build.sh`. Or replace `ffmpeg` and `ffprobe` in
 `Contents/Frameworks/bin`. Qt and PySide6 are separate files in `Contents/Frameworks` and can be
 replaced the same way. After changing an app, sign it again with
-`codesign --force --deep --sign - yt-music-saver.app`.
+`codesign --force --deep --sign - yt-mp3.app`.
 
 FFmpeg and Qt include code from libjpeg: this software is based in part on the work of the
 Independent JPEG Group. Other code inside Qt is listed in

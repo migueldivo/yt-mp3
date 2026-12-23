@@ -18,7 +18,7 @@ from pathlib import Path
 
 import certifi
 
-FOLDER = Path.home() / "Library/Application Support/yt-music-saver/yt-dlp"
+FOLDER = Path.home() / "Library/Application Support/yt-mp3/yt-dlp"
 _broken = None  # a downloaded version that failed to load in this run
 
 
