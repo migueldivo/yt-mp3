@@ -4,16 +4,40 @@ A small Mac app that saves the audio of YouTube videos and playlists as MP3 or W
 
 - Add one link, several links or a playlist
 - See the size before you download, for each format and quality
+- Remove tracks you don't want, and edit the song and artist names
 - Choose where the files go
 - Songs are named "Song - Artist", and both names are filled in for your music app
 
 Use it only for videos you have the right to download. YouTube's Terms of Service limit
 downloading, and most videos are protected by copyright.
 
-**[Download yt-mp3](https://github.com/migueldivo/yt-mp3/releases/latest)** for Macs with an Intel
-processor and macOS 13 or newer. There is no Apple Silicon (M1 or later) version yet.
+## Download
 
-Get the `.dmg` file from that page, then follow the [install guide](INSTALL.md).
+**[Download yt-mp3](https://github.com/migueldivo/yt-mp3/releases/latest)**, choosing the file for your
+Mac, then follow the [install guide](INSTALL.md).
+
+| Your Mac | File |
+|---|---|
+| Apple Silicon (M1 or later) | `yt-mp3-AppleSilicon.dmg` |
+| Intel | `yt-mp3-Intel.dmg` |
+
+Not sure which you have? Open the Apple menu → **About This Mac**. Next to **Chip** or **Processor**,
+an Apple Silicon Mac shows "Apple M1" or similar, and an Intel Mac shows "Intel".
+
+The app needs macOS 13 or newer. It has been tested on macOS 26 (Intel and M3) and macOS 15 (M1 Pro).
+macOS 13 and 14 should work, but haven't been tested.
+
+<details>
+<summary>Check your download (optional)</summary>
+
+Run `shasum -a 256` followed by the file's path in Terminal. For version 1.0.1 it should show:
+
+| File | SHA-256 |
+|---|---|
+| `yt-mp3-AppleSilicon.dmg` | `baf3daf66a15058fd7d1fce7bf96d667a163fe1f6d82b94e0e97f124866f5545` |
+| `yt-mp3-Intel.dmg` | `318298b402b4b7e4f566e7bd0210fbecc3731696fabb933891185019071c2ce3` |
+
+</details>
 
 ## Why not use an online converter?
 
@@ -55,7 +79,8 @@ uv pip install -r requirements-dev.txt
 YouTube changes often, and yt-dlp releases follow. The app offers new yt-dlp versions from
 PyPI and, if the user agrees, uses them from the next launch.
 
-To publish a release, run `./packaging/build.sh` and attach the `.dmg` and both source archives
+To publish a release, run `./packaging/build.sh` on an Intel Mac and on an Apple Silicon Mac, update the
+checksums above, and attach both `.dmg` files and both source archives
 (`ffmpeg-9.1.tar.xz` and `lame-4.1.tar.gz`) from `dist/`. The LGPL requires the source code.
 
 ## License

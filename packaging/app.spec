@@ -5,7 +5,7 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metada
 
 ROOT = Path(SPECPATH).parent
 NAME = "yt-mp3"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 # A future yt-dlp may import standard modules that today's doesn't, so ship them all
 unwanted = {"_tkinter", "antigravity", "ensurepip", "idlelib", "test", "this", "tkinter", "turtle", "turtledemo", "venv"}

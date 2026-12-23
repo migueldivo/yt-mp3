@@ -30,6 +30,12 @@ def test_parse_links_splits_and_removes_duplicates():
     assert downloader.parse_links("  \n") == ([], [])
 
 
+def test_without_links():
+    text = "youtu.be/a, https://youtu.be/b\n\nhello"
+    assert downloader.without_links(text, ["https://youtu.be/a"]) == "https://youtu.be/b\nhello"
+    assert downloader.without_links(text, []) == "youtu.be/a\nhttps://youtu.be/b\nhello"
+
+
 def test_estimate():
     items = [Item("a", "A", 3600), Item("b", "B", None)]
     assert downloader.estimate_bytes(items, "mp3", "Medium") == 57_600_000
