@@ -23,7 +23,7 @@ jobs:
       - name: Install
         run: |
           command -v uv || brew install uv
-          uv venv --python 3.13 .venv
+          uv venv --python 3.13.18 .venv || uv venv --python 3.13 .venv  # the Intel build's version if there is one
           uv pip install -r requirements-dev.txt "PySide6-Essentials==6.11.3" "yt-dlp==2026.12.12"
           test "$(.venv/bin/python -c 'import platform; print(platform.machine())')" = arm64
           .venv/bin/python -V
@@ -86,5 +86,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           shasum -a 256 dist/*.dmg dist/*.tar.*
-          gh release create apple-silicon-test dist/yt-mp3-AppleSilicon.dmg --repo "$GITHUB_REPOSITORY" --draft --prerelease \
-            --target "$GITHUB_REF_NAME" --title "TEST ONLY: Apple Silicon" --notes "Not for release. For testing by hand on the M1 and M3."
+          gh release create v1.0.1-test dist/yt-mp3-AppleSilicon.dmg --repo "$GITHUB_REPOSITORY" --draft --prerelease \
+            --target "$GITHUB_REF_NAME" --title "TEST ONLY: yt-mp3 1.0.1" --notes "Not for release. For testing by hand."
