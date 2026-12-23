@@ -51,6 +51,9 @@ uv pip install -r requirements-dev.txt
 YouTube changes often, and yt-dlp releases follow. The app offers new yt-dlp versions from
 PyPI and, if the user agrees, uses them from the next launch.
 
+To publish a release, run `./packaging/build.sh` and attach the `.dmg` and both source archives
+(`ffmpeg-9.1.tar.xz` and `lame-4.1.tar.gz`) from `dist/`. The LGPL requires the source code.
+
 ## License
 
 [MIT](LICENSE). The included software has its own licenses, listed in

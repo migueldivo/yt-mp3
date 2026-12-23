@@ -8,7 +8,7 @@ NAME = "yt-music-saver"
 VERSION = "1.0.0"
 
 # A future yt-dlp may import standard modules that today's doesn't, so ship them all
-unwanted = {"antigravity", "ensurepip", "idlelib", "test", "this", "tkinter", "turtle", "turtledemo", "venv"}
+unwanted = {"_tkinter", "antigravity", "ensurepip", "idlelib", "test", "this", "tkinter", "turtle", "turtledemo", "venv"}
 stdlib = []
 for name in sorted(sys.stdlib_module_names - unwanted):
     try:
@@ -17,16 +17,26 @@ for name in sorted(sys.stdlib_module_names - unwanted):
         pass  # listed by Python but not present on macOS
 
 ejs_data, _, ejs_modules = collect_all("yt_dlp_ejs")
+# yt-dlp's PyInstaller helper would pull PyInstaller itself, which is GPL, into the app
+yt_dlp_modules = collect_submodules("yt_dlp", filter=lambda n: "__pyinstaller" not in n)
+
+licenses = [(str(ROOT / name), ".") for name in ("LICENSE", "THIRD_PARTY.md")]
+licenses.append((str(ROOT / "packaging" / "licenses"), "licenses"))
+for package in ("brotli", "certifi", "charset-normalizer", "idna", "pycryptodomex", "requests",
+                "urllib3", "websockets", "yt-dlp", "yt-dlp-ejs"):
+    licenses += copy_metadata(package)
 
 analysis = Analysis(
     [str(ROOT / "app" / "main.py")],
     pathex=[str(ROOT)],
     binaries=[(str(ROOT / "vendor" / "bin" / tool), "bin") for tool in ("ffmpeg", "ffprobe", "deno")],
-    datas=ejs_data + copy_metadata("yt-dlp") + [(str(ROOT / "THIRD_PARTY.md"), ".")],
-    hiddenimports=stdlib + ejs_modules + collect_submodules("yt_dlp"),
+    datas=ejs_data + licenses,
+    hiddenimports=stdlib + ejs_modules + yt_dlp_modules,
     # mutagen is GPL and only needed for formats this app doesn't offer
-    excludes=["mutagen", "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", *unwanted],
+    excludes=["mutagen", "PyInstaller", "setuptools", "yt_dlp.__pyinstaller", "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", *unwanted],
 )
+packed = {name.split(".")[0] for name, *_ in analysis.pure}
+assert not packed & {"mutagen", "PyInstaller"}, "GPL code must not end up in the app"
 exe = EXE(PYZ(analysis.pure), analysis.scripts, exclude_binaries=True, name=NAME, console=False)
 files = COLLECT(exe, analysis.binaries, analysis.datas, name=NAME)
 BUNDLE(
