@@ -1,0 +1,3 @@
+# 6.12 needs macOS 14; 6.11 still runs on macOS 13
+PySide6-Essentials>=6.11,<6.12
+yt-dlp[default]

@@ -1,0 +1,402 @@
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QPalette
+from PySide6.QtWidgets import (
+    QButtonGroup, QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
+    QHeaderView, QLabel, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QRadioButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+)
+from yt_dlp.utils import DownloadCancelled
+
+from app import downloader, updater
+
+NOTICE = (
+    "Only download videos you have the right to download, such as your own, "
+    "Creative Commons ones, or ones you have permission to use.\n\n"
+    "YouTube's Terms of Service limit downloading, and most videos are protected by "
+    "copyright. You are responsible for how you use this app."
+)
+
+
+def format_size(size):
+    if size >= 1e9:
+        return f"{size / 1e9:.1f} GB"
+    return f"{max(size / 1e6, 0.1):.1f} MB" if size < 1e7 else f"{size / 1e6:.0f} MB"
+
+
+def format_length(seconds):
+    if not seconds:
+        return "–"
+    minutes, seconds = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+
+
+class Signals(QObject):
+    """Carries results from background threads to the window."""
+    looked_up = Signal(int, list, list)  # request number, items, problems
+    progress = Signal(int, float)  # row, 0 to 1
+    item_done = Signal(int, str)  # row, error message or ""
+    finished = Signal()
+    updated = Signal(str, bool)  # message, show it even if the user didn't ask
+
+
+class Window(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.settings = QSettings("yt-music-saver", "yt-music-saver")
+        self.items = []
+        self.problems = []
+        self.found = {}  # (url, whole playlist) -> items, so links are looked up once
+        self.request = 0
+        self.folder = self.settings.value("folder", "")
+        self.cancel = threading.Event()
+        self.worker = None
+        self.failed = 0
+
+        self.signals = Signals()
+        self.signals.looked_up.connect(self.show_items)
+        self.signals.progress.connect(self.show_progress)
+        self.signals.item_done.connect(self.show_item_done)
+        self.signals.finished.connect(self.show_finished)
+        self.signals.updated.connect(self.show_update)
+
+        self.build()
+        self.typing = QTimer(self, singleShot=True, interval=600)
+        self.typing.timeout.connect(self.look_up)
+        self.links.textChanged.connect(self.links_changed)
+        self.playlists.toggled.connect(self.links_changed)
+        self.formats.buttonClicked.connect(self.settings_changed)
+        self.qualities.buttonClicked.connect(self.settings_changed)
+        self.show_folder()
+        self.settings_changed()
+
+    # Layout
+
+    def build(self):
+        self.setWindowTitle("yt-music-saver")
+        self.resize(640, 760)
+
+        self.links = QPlainTextEdit(tabChangesFocus=True)
+        self.links.setPlaceholderText(
+            "Paste a video or playlist link here, for example\n"
+            "https://www.youtube.com/watch?v=…\n\n"
+            "For several links, put each one on its own line")
+        palette = self.links.palette()  # the default hint is too faint to read
+        hint = palette.color(QPalette.Text)
+        hint.setAlphaF(0.65)
+        palette.setColor(QPalette.PlaceholderText, hint)
+        self.links.setPalette(palette)
+        self.links.setAccessibleName("YouTube links")
+        self.links.setFixedHeight(104)
+        self.playlists = QCheckBox("If a video is part of a playlist, get the whole playlist")
+        self.link_box = QGroupBox("1. YouTube links")
+        box = QVBoxLayout(self.link_box)
+        box.addWidget(self.links)
+        box.addWidget(self.playlists)
+
+        self.formats, format_row = self.choices(
+            [("mp3", "MP3 (small files)"), ("wav", "WAV (very large files)")],
+            self.settings.value("format", "mp3"))
+        self.qualities, self.quality_row = self.choices(
+            [(name, f"{name} ({kbps} kbps)") for name, kbps in downloader.QUALITIES.items()],
+            self.settings.value("quality", "Medium"))
+        self.folder_label = QLabel()
+        self.folder_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.folder_label.setWordWrap(True)
+        change = QPushButton("Choose…")
+        change.setAccessibleName("Choose the save folder")
+        change.clicked.connect(self.choose_folder)
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(self.folder_label, 1)
+        folder_row.addWidget(change)
+        self.settings_box = QGroupBox("2. Settings")
+        form = QFormLayout(self.settings_box)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        form.setVerticalSpacing(12)
+        form.addRow("Format:", format_row)
+        form.addRow("Audio quality:", self.quality_row)
+        form.addRow("Save in:", folder_row)
+
+        self.size = QLabel()
+        big = QFont(self.size.font())
+        big.setPointSize(22)
+        self.size.setFont(big)
+        self.detail = QLabel()
+        self.detail.setWordWrap(True)
+        self.detail.setAlignment(Qt.AlignTop)
+        self.detail.setMinimumHeight(2 * self.detail.fontMetrics().lineSpacing())
+        self.main_button = QPushButton("Download")
+        self.main_button.setDefault(True)
+        self.main_button.setMinimumWidth(120)
+        self.main_button.clicked.connect(self.download_or_cancel)
+        summary = QHBoxLayout()
+        summary.addWidget(self.size, 1)
+        summary.addWidget(self.main_button)
+
+        self.bar = QProgressBar(maximum=1000, textVisible=False)
+        self.bar.setAccessibleName("Download progress")
+        self.table = QTreeWidget(rootIsDecorated=False, columnCount=4)
+        self.table.setHeaderLabels(["Title", "Length", "Size", "Status"])
+        self.table.setAccessibleName("Items to download")
+        self.table.header().setStretchLastSection(False)
+        self.table.header().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.header().setSectionResizeMode(0, QHeaderView.Stretch)
+
+        self.show_files = QPushButton("Show in Finder")
+        self.show_files.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.folder)))
+        self.update_button = QPushButton("Check for updates")
+        self.update_button.clicked.connect(lambda: self.check_updates(True))
+        self.update_label = QLabel()
+        footer = QHBoxLayout()
+        footer.addWidget(self.show_files)
+        footer.addWidget(self.update_label, 1, Qt.AlignRight)
+        footer.addWidget(self.update_button)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(16)
+        layout.addWidget(self.link_box)
+        layout.addWidget(self.settings_box)
+        layout.addLayout(summary)
+        layout.addWidget(self.detail)
+        layout.addWidget(self.bar)
+        layout.addWidget(self.table, 1)
+        layout.addLayout(footer)
+
+    def choices(self, options, selected):
+        """A row of radio buttons. Each button keeps its value as the object name."""
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
+        group = QButtonGroup(row)
+        for value, label in options:
+            button = QRadioButton(label, objectName=value)
+            group.addButton(button)
+            layout.addWidget(button)
+            button.setChecked(value == selected)
+        layout.addStretch()
+        return group, row
+
+    def start(self):
+        """Things that happen once the window is visible."""
+        if not self.settings.value("notice_seen", False, type=bool):
+            QMessageBox.information(self, "Before you start", NOTICE)
+            self.settings.setValue("notice_seen", True)
+        self.check_updates(False)
+
+    # Settings
+
+    @property
+    def format(self):
+        return self.formats.checkedButton().objectName()
+
+    @property
+    def quality(self):
+        return self.qualities.checkedButton().objectName()
+
+    def settings_changed(self):
+        self.settings.setValue("format", self.format)
+        self.settings.setValue("quality", self.quality)
+        self.quality_row.setEnabled(self.format == "mp3")
+        self.show_summary()
+
+    def show_folder(self):
+        self.folder_label.setText(self.folder or "You'll choose a folder when you download")
+        self.show_files.setEnabled(bool(self.folder))
+
+    def choose_folder(self):
+        start = self.folder or str(Path.home() / "Music")
+        folder = QFileDialog.getExistingDirectory(self, "Choose where to save your audio", start)
+        if folder:
+            self.folder = folder
+            self.settings.setValue("folder", folder)
+            self.show_folder()
+        return bool(folder)
+
+    # Links and sizes
+
+    def links_changed(self):
+        self.request += 1  # results of older lookups are now ignored
+        self.items = []
+        self.problems = []
+        self.table.clear()
+        self.bar.setValue(0)
+        self.main_button.setEnabled(False)
+        has_text = bool(self.links.toPlainText().strip())
+        self.size.setText("Checking links…" if has_text else "Add a link to see the size")
+        self.detail.clear()
+        self.typing.start()
+
+    def look_up(self):
+        links, bad = downloader.parse_links(self.links.toPlainText())
+        whole = self.playlists.isChecked()
+        request = self.request
+        problems = [f"Not a YouTube video or playlist link: {word}" for word in bad]
+
+        def work():
+            items = []
+            for url in links:
+                if request != self.request:
+                    return
+                try:
+                    if (url, whole) not in self.found:
+                        self.found[url, whole] = downloader.lookup(url, whole)
+                    items += self.found[url, whole]
+                except Exception as error:
+                    problems.append(f"{downloader.friendly_error(error)} ({url})")
+            self.signals.looked_up.emit(request, list(dict.fromkeys(items)), problems)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_items(self, request, items, problems):
+        if request != self.request:
+            return
+        self.items = items
+        self.problems = problems
+        for item in items:
+            row = QTreeWidgetItem([item.title, format_length(item.duration), "", ""])
+            row.setToolTip(0, item.title)
+            row.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+            row.setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
+            self.table.addTopLevelItem(row)
+        self.show_summary()
+
+    def show_summary(self):
+        self.main_button.setEnabled(bool(self.items))
+        if self.items:
+            total = downloader.estimate_bytes(self.items, self.format, self.quality)
+            unknown = sum(not i.duration for i in self.items)
+            self.size.setText(f"About {format_size(total)}" if total else "Size unknown")
+            count = "1 file" if len(self.items) == 1 else f"{len(self.items)} files"
+            lines = [f"{count}, {format_length(sum(i.duration or 0 for i in self.items))} in total"]
+            if unknown and total:
+                lines.append(f"Not counting {unknown} with an unknown length")
+            for n, item in enumerate(self.items):
+                size = downloader.estimate_bytes([item], self.format, self.quality)
+                self.table.topLevelItem(n).setText(2, format_size(size) if size else "–")
+        else:
+            lines = []
+            has_text = bool(self.links.toPlainText().strip())
+            self.size.setText("Nothing to download" if has_text else "Add a link to see the size")
+        lines += self.problems[:3]
+        if len(self.problems) > 3:
+            lines.append(f"and {len(self.problems) - 3} more links with problems")
+        self.detail.setText("\n".join(lines))
+
+    # Downloading
+
+    def download_or_cancel(self):
+        if self.worker:
+            self.cancel.set()
+            self.main_button.setEnabled(False)
+            self.main_button.setText("Cancelling…")
+            return
+        if not Path(self.folder or "/missing").is_dir() and not self.choose_folder():
+            return
+        self.cancel.clear()
+        self.failed = 0
+        self.set_busy(True)
+        for n in range(len(self.items)):
+            line = self.table.topLevelItem(n)
+            line.takeChildren()  # reasons from an earlier attempt
+            line.setText(3, "Waiting")
+        # Plain values, so the thread never reads from the window
+        self.worker = threading.Thread(
+            target=self.download_all, daemon=True,
+            args=(list(self.items), self.folder, self.format, self.quality))
+        self.worker.start()
+
+    def download_all(self, items, folder, fmt, quality):
+        for row, item in enumerate(items):
+            error = ""
+            try:
+                downloader.download(
+                    item, folder, fmt, quality,
+                    lambda part, row=row: self.signals.progress.emit(row, part),
+                    self.cancel.is_set)
+            except DownloadCancelled:
+                break
+            except Exception as problem:
+                error = downloader.friendly_error(problem)
+            self.signals.item_done.emit(row, error)
+        self.signals.finished.emit()
+
+    def set_busy(self, busy):
+        self.link_box.setEnabled(not busy)
+        self.settings_box.setEnabled(not busy)
+        self.main_button.setEnabled(True)
+        self.main_button.setText("Cancel" if busy else "Download")
+
+    def show_progress(self, row, part):
+        self.table.topLevelItem(row).setText(3, "Converting…" if part == 1 else f"{part:.0%}")
+        self.bar.setValue(round(1000 * (row + part * 0.9) / len(self.items)))
+
+    def show_item_done(self, row, error):
+        line = self.table.topLevelItem(row)
+        line.setText(3, "Failed" if error else "Saved")
+        if error:
+            self.failed += 1
+            line.setToolTip(3, error)
+            reason = QTreeWidgetItem(line, [error])
+            reason.setFirstColumnSpanned(True)
+            line.setExpanded(True)
+        self.table.scrollToItem(line)
+        self.bar.setValue(round(1000 * (row + 1) / len(self.items)))
+
+    def show_finished(self):
+        self.worker = None
+        self.set_busy(False)
+        saved = 0
+        for n in range(len(self.items)):
+            line = self.table.topLevelItem(n)
+            saved += line.text(3) == "Saved"
+            if line.text(3) not in ("Saved", "Failed"):
+                line.setText(3, "Cancelled")
+        if self.cancel.is_set():
+            self.bar.setValue(0)
+            self.size.setText("Cancelled")
+        else:
+            self.size.setText("Finished with problems" if self.failed else "Done")
+        text = f"Saved {saved} of {len(self.items)} in {self.folder}"
+        self.detail.setText(text)
+
+    def closeEvent(self, event):
+        if self.worker:
+            answer = QMessageBox.question(
+                self, "Quit", "A download is still running. Stop it and quit?")
+            if answer != QMessageBox.Yes:
+                event.ignore()
+                return
+            self.cancel.set()
+            if self.worker:  # it may have finished while the question was open
+                self.worker.join(5)
+        event.accept()
+
+    # Updates
+
+    def check_updates(self, asked):
+        self.update_button.setEnabled(False)
+
+        def work():
+            try:
+                version = updater.install_latest()
+                if version:
+                    self.signals.updated.emit("Update ready. Quit and reopen the app to use it", True)
+                else:
+                    self.signals.updated.emit("Everything is up to date", asked)
+            except updater.UpdateError as error:
+                self.signals.updated.emit(str(error), asked)
+            except Exception:
+                self.signals.updated.emit("Couldn't check. Is the internet working?", asked)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_update(self, message, show):
+        self.update_button.setEnabled(True)
+        if show:
+            self.update_label.setText(message)
