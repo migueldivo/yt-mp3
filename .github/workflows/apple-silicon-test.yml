@@ -1,0 +1,90 @@
+# Temporary: builds the Apple Silicon .dmg and puts it in a draft release for testing by hand.
+name: Apple Silicon test build
+on:
+  push:
+    branches: [build-apple-silicon-test]
+permissions:
+  contents: write
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Get the code and check the Mac
+        run: |
+          sw_vers
+          test "$(uname -m)" = arm64
+          test "$(sysctl -n sysctl.proc_translated)" != 1
+          git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" .
+          git log -1 --format=%H
+      - name: Install
+        run: |
+          command -v uv || brew install uv
+          uv venv --python 3.13 .venv
+          uv pip install -r requirements-dev.txt "PySide6-Essentials==6.11.3" "yt-dlp==2026.12.12"
+          test "$(.venv/bin/python -c 'import platform; print(platform.machine())')" = arm64
+          .venv/bin/python -V
+          uv pip freeze
+      - name: Build ffmpeg and fetch Deno
+        run: ./packaging/tools.sh
+      - name: Tests
+        run: .venv/bin/python -m pytest
+      - name: Build the app and .dmg
+        run: ./packaging/build.sh
+      - name: Check the app inside the .dmg
+        run: |
+          mkdir "$RUNNER_TEMP/mnt" "$RUNNER_TEMP/home"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mnt" dist/yt-mp3-AppleSilicon.dmg
+          cp -R "$RUNNER_TEMP/mnt/yt-mp3.app" "$RUNNER_TEMP/"
+          diff -r -x LICENSE -x THIRD_PARTY.md packaging/licenses "$RUNNER_TEMP/mnt/Licenses"
+          cmp LICENSE "$RUNNER_TEMP/mnt/Licenses/LICENSE"
+          cmp THIRD_PARTY.md "$RUNNER_TEMP/mnt/Licenses/THIRD_PARTY.md"
+          hdiutil detach "$RUNNER_TEMP/mnt"
+          APP="$RUNNER_TEMP/yt-mp3.app/Contents"
+          diff -r packaging/licenses "$APP/Resources/licenses"
+          cmp LICENSE "$APP/Resources/LICENSE"
+          cmp THIRD_PARTY.md "$APP/Resources/THIRD_PARTY.md"
+          ls -d "$APP"/Resources/*.dist-info
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/yt-mp3.app"
+          codesign -dv "$RUNNER_TEMP/yt-mp3.app"
+          count=0
+          while IFS= read -r -d '' f; do
+            archs=$(lipo -archs "$f" 2>/dev/null) || continue
+            count=$((count + 1))
+            min=$(vtool -arch arm64 -show-build "$f" | awk '/minos|^ *version/{print $2; exit}')
+            echo "$min [$archs] ${f#"$APP/"}"
+          done < <(find "$APP" -type f -print0) > "$RUNNER_TEMP/files.txt"
+          if grep -vE '^[^]]*[[ ]arm64[] ]' "$RUNNER_TEMP/files.txt"; then echo "The files above have no arm64 code"; exit 1; fi
+          echo "$count programs and libraries, all arm64. Minimum macOS:"
+          test "$count" -gt 50
+          awk '{print $1}' "$RUNNER_TEMP/files.txt" | sort | uniq -c
+          echo "Marked newer than macOS 13:"; awk '$1+0 > 13' "$RUNNER_TEMP/files.txt"
+          grep 'Frameworks/bin/' "$RUNNER_TEMP/files.txt"
+          export HOME="$RUNNER_TEMP/home"
+          test "$("$APP/Frameworks/bin/deno" eval 'let s=0; for (let i=0;i<1e8;i++) s+=i%7; console.log(s)')" = 299999995
+          "$APP/Frameworks/bin/ffmpeg" -v error -f lavfi -i sine=duration=2 "$RUNNER_TEMP/tone.mp3"
+          "$APP/Frameworks/bin/ffprobe" -v error -show_entries stream=codec_name,duration "$RUNNER_TEMP/tone.mp3"
+          "$APP/MacOS/yt-mp3" & pid=$!
+          sleep 20
+          kill -0 $pid && echo "the window process stayed open for 20 seconds"
+          kill $pid
+      - name: YouTube download test (YouTube may block GitHub)
+        continue-on-error: true
+        run: |
+          APP="$RUNNER_TEMP/yt-mp3.app/Contents"
+          mkdir "$RUNNER_TEMP/out"
+          HOME="$RUNNER_TEMP/home" "$APP/MacOS/yt-mp3" --self-test "https://www.youtube.com/watch?v=aqz-KE-bpKQ" "$RUNNER_TEMP/out"
+          for f in "$RUNNER_TEMP"/out/*; do
+            "$APP/Frameworks/bin/ffmpeg" -v error -xerror -i "$f" -f null -
+            "$APP/Frameworks/bin/ffprobe" -v error -show_entries format=duration:format_tags=title,artist "$f"
+          done
+      - name: Put the .dmg in a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shasum -a 256 dist/*.dmg dist/*.tar.*
+          gh release create apple-silicon-test dist/yt-mp3-AppleSilicon.dmg --repo "$GITHUB_REPOSITORY" --draft --prerelease \
+            --target "$GITHUB_REF_NAME" --title "TEST ONLY: Apple Silicon" --notes "Not for release. For testing by hand on the M1 and M3."
