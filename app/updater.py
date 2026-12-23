@@ -81,11 +81,8 @@ def _unpack(release, folder):
     zipfile.ZipFile(io.BytesIO(data)).extractall(folder)
 
 
-def install_latest():
-    """Download yt-dlp if there is a newer one.
-
-    Returns the version that a restart will switch to, or None if up to date.
-    """
+def latest_release():
+    """PyPI's record of a newer yt-dlp, or None if up to date. Installs nothing."""
     from yt_dlp.version import __version__ as running
 
     release = _release("yt-dlp")
@@ -95,9 +92,17 @@ def install_latest():
     needs = re.search(r">=3\.(\d+)", release["info"]["requires_python"] or "")
     if latest == _broken or (needs and int(needs[1]) > sys.version_info.minor):
         raise UpdateError("The latest update needs a newer version of this app.")
-    if latest in _downloaded():
-        return latest
+    return release
 
+
+def is_downloaded(release):
+    return release["info"]["version"] in _downloaded()
+
+
+def install(release):
+    """Download exactly this release, from latest_release(). A restart switches to it."""
+    if is_downloaded(release):
+        return
     # yt-dlp only accepts the exact yt-dlp-ejs version that it names
     ejs = next(m[1] for r in release["info"]["requires_dist"]
                if (m := re.match(r"yt-dlp-ejs==([\d.]+)", r)))
@@ -106,5 +111,5 @@ def install_latest():
         ready = Path(tmp) / "ready"
         _unpack(release, ready)
         _unpack(_release("yt-dlp-ejs", ejs), ready)
-        ready.rename(FOLDER / latest)  # only complete downloads get a version name
-    return latest
+        # only complete downloads get a version name
+        ready.rename(FOLDER / release["info"]["version"])

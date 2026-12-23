@@ -11,6 +11,30 @@ downloading, and most videos are protected by copyright.
 
 To install the app, see [INSTALL.md](INSTALL.md).
 
+## Why not use an online converter?
+
+Some online converters are fine, but it is hard to tell which. The FBI has
+[warned](https://www.cbsnews.com/amp/colorado/news/fbi-online-file-converter-malware-steal-private-information)
+that some free converter and MP3 download tools hide malware in the files they return, and
+harmful ads have [spread ransomware](https://techradar.com/news/malvertising-campaign-infects-popular-youtube-to-mp3-conversion-site)
+through a YouTube to MP3 site.
+
+This app avoids the middleman:
+
+- **Made on your Mac.** The audio comes straight from YouTube and is converted on your computer.
+- **No ads, account or tracking.** The app has no analytics, and your links are sent only to YouTube.
+- **No history.** It remembers only your settings, such as your save folder and format.
+- **Open source.** You can read all the code here and build the app yourself.
+
+What to know:
+
+- YouTube still sees your IP address and which videos you request, as with any visit.
+- Each time it opens, the app checks [PyPI](https://pypi.org/project/yt-dlp/) for a new version of
+  yt-dlp, the open source downloader it uses. It asks before installing one, and you can skip it.
+  You are trusting the yt-dlp project as well as this one.
+- The app isn't registered with Apple, so your Mac can't confirm who made it. Only install a copy
+  you got from this repository or built yourself.
+
 ## Development
 
 Needs macOS 13 or newer, Xcode Command Line Tools and [uv](https://docs.astral.sh/uv/).
@@ -24,7 +48,10 @@ uv pip install -r requirements-dev.txt
 ./packaging/build.sh                   # make the .app and .dmg for this Mac's CPU
 ```
 
-YouTube changes often, and yt-dlp releases follow. The app downloads new yt-dlp versions
-from PyPI by itself and uses them from the next launch.
+YouTube changes often, and yt-dlp releases follow. The app offers new yt-dlp versions from
+PyPI and, if the user agrees, uses them from the next launch.
 
-Licenses of the included software are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+## License
+
+[MIT](LICENSE). The included software has its own licenses, listed in
+[THIRD_PARTY.md](THIRD_PARTY.md).

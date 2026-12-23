@@ -22,6 +22,6 @@ You only do this once. The message appears because the app isn't registered with
 
 ## If something goes wrong
 
-- **Downloads stopped working:** click **Check for updates**, then quit the app and open it again.
+- **Downloads stopped working:** click **Check for updates**, then **Update**. When the update is ready, quit the app and open it again.
 - **"YouTube is blocking this connection":** wait an hour and try again.
 - **One video fails but others work:** the reason is shown under its name in the list.

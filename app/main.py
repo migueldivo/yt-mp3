@@ -11,7 +11,10 @@ def self_test(url, folder):
     from app import downloader
 
     print("yt-dlp", yt_dlp.version.__version__, "from", yt_dlp.__file__)
-    print("newer yt-dlp:", updater.install_latest())
+    release = updater.latest_release()
+    if release:
+        updater.install(release)
+    print("newer yt-dlp:", release and release["info"]["version"])
     item = downloader.lookup(url, False)[0]
     for fmt in ("mp3", "wav"):
         path = downloader.download(item, folder, fmt, "Low", lambda part: None, lambda: False)

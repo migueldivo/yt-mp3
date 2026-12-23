@@ -45,7 +45,10 @@ def pypi(tmp_path, monkeypatch):
 
 
 def test_update_is_used_after_restart(pypi):
-    assert updater.install_latest() == "9999.1.2"
+    release = updater.latest_release()
+    assert not updater.FOLDER.exists()  # checking alone installs nothing
+    updater.install(release)
+    assert updater.is_downloaded(release)
     updater._forget_yt_dlp()
     updater.activate()
     import yt_dlp
@@ -54,8 +57,9 @@ def test_update_is_used_after_restart(pypi):
 
 def test_damaged_download_is_refused(pypi):
     pypi["yt-dlp"] += b"x"
+    release = updater.latest_release()
     with pytest.raises(updater.UpdateError):
-        updater.install_latest()
+        updater.install(release)
     assert not list(updater.FOLDER.iterdir())
 
 
@@ -68,7 +72,7 @@ def test_broken_update_falls_back_to_bundled_copy(pypi):
     import yt_dlp
     assert yt_dlp.YoutubeDL
     with pytest.raises(updater.UpdateError):
-        updater.install_latest()
+        updater.latest_release()
 
 
 def test_old_versions(pypi):
@@ -83,4 +87,4 @@ def test_newer_python_needed(pypi):
     url = "https://pypi.org/pypi/yt-dlp/json"
     pypi[url] = pypi[url].replace(b">=3.11", b">=3.99")
     with pytest.raises(updater.UpdateError):
-        updater.install_latest()
+        updater.latest_release()

@@ -7,7 +7,7 @@ import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
-from app import downloader, window
+from app import downloader, updater, window
 from app.downloader import AppError, Item
 
 
@@ -68,3 +68,36 @@ def test_cancel_stops_the_rest(win, monkeypatch):
     win.wait(lambda: not win.worker)
     assert win.table.topLevelItem(1).text(3) == "Cancelled"
     assert win.link_box.isEnabled() and win.main_button.text() == "Download"
+
+
+def test_updates_need_consent_and_a_skipped_one_is_not_offered_again(win, monkeypatch):
+    release = {"info": {"version": "9999.1.2"}}
+    offers, installed = [], []
+    answer = False
+
+    def confirm(release):
+        offers.append(release)
+        return answer
+
+    monkeypatch.setattr(updater, "latest_release", lambda: release)
+    monkeypatch.setattr(updater, "is_downloaded", lambda release: False)
+    monkeypatch.setattr(updater, "install", installed.append)
+    monkeypatch.setattr(win, "confirm_update", confirm)
+
+    def check(asked):
+        win.check_updates(asked)
+        win.wait(win.update_button.isEnabled)
+
+    check(False)
+    check(False)  # the next launch
+    assert len(offers) == 1 and not installed
+    assert win.update_label.text() == "Update available"
+
+    answer = True
+    check(True)
+    assert len(offers) == 2 and installed == [release]
+    assert win.update_label.text() == window.UPDATE_READY
+
+    release = {"info": {"version": "9999.1.3"}}
+    check(False)  # a newer version is offered again
+    assert len(offers) == 3

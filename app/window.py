@@ -1,4 +1,5 @@
 import threading
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, Qt, QTimer, QUrl, Signal
@@ -18,6 +19,8 @@ NOTICE = (
     "YouTube's Terms of Service limit downloading, and most videos are protected by "
     "copyright. You are responsible for how you use this app."
 )
+UPDATE_READY = "Update ready. Quit and reopen the app to use it"
+RELEASE_NOTES = "https://github.com/yt-dlp/yt-dlp/releases"
 
 
 def format_size(size):
@@ -40,6 +43,7 @@ class Signals(QObject):
     progress = Signal(int, float)  # row, 0 to 1
     item_done = Signal(int, str)  # row, error message or ""
     finished = Signal()
+    update_found = Signal(object, bool)  # release, whether the user asked
     updated = Signal(str, bool)  # message, show it even if the user didn't ask
 
 
@@ -61,6 +65,7 @@ class Window(QWidget):
         self.signals.progress.connect(self.show_progress)
         self.signals.item_done.connect(self.show_item_done)
         self.signals.finished.connect(self.show_finished)
+        self.signals.update_found.connect(self.offer_update)
         self.signals.updated.connect(self.show_update)
 
         self.build()
@@ -380,21 +385,63 @@ class Window(QWidget):
     # Updates
 
     def check_updates(self, asked):
-        self.update_button.setEnabled(False)
+        def work():
+            release = updater.latest_release()
+            if not release:
+                self.signals.updated.emit("Everything is up to date", asked)
+            elif updater.is_downloaded(release):
+                self.signals.updated.emit(UPDATE_READY, True)
+            else:
+                self.signals.update_found.emit(release, asked)
+
+        self.run_update(work, asked)
+
+    def offer_update(self, release, asked):
+        """Install only if the user agrees. A skipped version isn't offered again at launch."""
+        version = release["info"]["version"]
+        skipped = not asked and self.settings.value("skipped_update") == version
+        if skipped or not self.confirm_update(release):
+            self.settings.setValue("skipped_update", version)
+            self.show_update("Update available", True)
+            return
 
         def work():
+            updater.install(release)
+            self.signals.updated.emit(UPDATE_READY, True)
+
+        self.show_update("Updating…", True)
+        self.run_update(work, True)
+
+    def confirm_update(self, release):
+        released = datetime.fromisoformat(release["urls"][0]["upload_time_iso_8601"])
+        box = QMessageBox(self)
+        box.setWindowTitle("Update available")
+        box.setTextFormat(Qt.RichText)  # for the link
+        box.setText(f"yt-dlp {release['info']['version']} is available")
+        box.setInformativeText(
+            "<p>yt-dlp is the part of this app that downloads from YouTube. Updates keep it "
+            "working when YouTube changes.</p>"
+            f"<p>Released on {released:%B} {released.day}, {released.year}. "
+            f"<a href='{RELEASE_NOTES}'>See what's new</a></p>"
+            "<p>If you skip it, you can still get it with “Check for updates”.</p>")
+        update = box.addButton("Update", QMessageBox.AcceptRole)
+        # The default, so pressing Return while pasting a link can't install anything
+        box.setDefaultButton(box.addButton("Skip for now", QMessageBox.RejectRole))
+        box.exec()
+        return box.clickedButton() is update
+
+    def run_update(self, work, asked):
+        self.update_button.setEnabled(False)
+
+        def safely():
             try:
-                version = updater.install_latest()
-                if version:
-                    self.signals.updated.emit("Update ready. Quit and reopen the app to use it", True)
-                else:
-                    self.signals.updated.emit("Everything is up to date", asked)
+                work()
             except updater.UpdateError as error:
                 self.signals.updated.emit(str(error), asked)
             except Exception:
-                self.signals.updated.emit("Couldn't check. Is the internet working?", asked)
+                self.signals.updated.emit("Couldn't update. Is the internet working?", asked)
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=safely, daemon=True).start()
 
     def show_update(self, message, show):
         self.update_button.setEnabled(True)
