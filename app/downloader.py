@@ -42,6 +42,9 @@ class Item:
     title: str
     duration: float | None
     folder: str = ""  # playlist name, used as a subfolder
+    song: str = ""  # with artist: what the editor starts with, a guess for playlists
+    artist: str = ""
+    edited: bool = False  # the user chose song and artist, so save exactly those
 
 
 def tools_dir():
@@ -69,18 +72,28 @@ def is_youtube_link(url):
     return bool(re.match(r"/(shorts|live|embed)/[\w-]+", parts.path))
 
 
+def _as_url(word):
+    return word if "://" in word else f"https://{word}"
+
+
+def _words(text):
+    return [word for word in re.split(r"[\s,]+", text) if word]
+
+
 def parse_links(text):
     """Split pasted text into (YouTube links, everything else), without duplicates."""
     good, bad = [], []
-    for word in dict.fromkeys(re.split(r"[\s,]+", text.strip())):
-        if not word:
-            continue
-        url = word if "://" in word else f"https://{word}"
-        if is_youtube_link(url):
-            good.append(url)
+    for word in dict.fromkeys(_words(text)):
+        if is_youtube_link(_as_url(word)):
+            good.append(_as_url(word))
         else:
             bad.append(word)
     return good, bad
+
+
+def without_links(text, urls):
+    """The pasted text minus these links from parse_links, one entry per line."""
+    return "\n".join(word for word in _words(text) if _as_url(word) not in urls)
 
 
 def estimate_bytes(items, fmt, quality):
@@ -117,10 +130,12 @@ def lookup(url, whole_playlist):
         if info.get("_type") != "playlist":
             if info.get("live_status") in ("is_live", "is_upcoming"):
                 raise AppError(LIVE_MESSAGE)
-            return [Item(info["id"], info["title"], info.get("duration"))]
+            return [Item(info["id"], info["title"], info.get("duration"), "", *song_and_artist(info))]
         folder = safe_name(info.get("title") or "Playlist")
         items = [
-            Item(e["id"], e.get("title") or e["id"], e.get("duration"), folder)
+            # YouTube doesn't say what kind of video these are, so the names assume music
+            Item(e["id"], e.get("title") or e["id"], e.get("duration"), folder,
+                 *song_and_artist({**e, "categories": ["Music"]}))
             for e in info["entries"] if e
         ]
     if not items:
@@ -171,9 +186,13 @@ def song_and_artist(info):
     return _FEATURING.sub("", song).strip() or song, ", ".join(n.strip() for n in names if n.strip())
 
 
+def full_name(song, artist):
+    return f"{song} - {artist}" if artist else song
+
+
 def file_name(info):
     song, artist = song_and_artist(info)
-    return safe_name(f"{song} - {artist}" if _is_music(info) and artist else song)
+    return safe_name(full_name(song, artist if _is_music(info) else ""))
 
 
 def free_path(folder, name, ext):
@@ -208,7 +227,8 @@ def download(item, destination, fmt, quality, on_progress, cancelled):
 
     def add_tags(status):  # yt-dlp reads convert after this, when the conversion starts
         if status["status"] == "started" and "-metadata" not in convert:
-            for key, value in zip(("title", "artist"), song_and_artist(status["info_dict"])):
+            names = (item.song, item.artist) if item.edited else song_and_artist(status["info_dict"])
+            for key, value in zip(("title", "artist"), names):
                 convert.extend(["-metadata", f"{key}={value}".replace("\0", "")])
 
     check()
@@ -237,7 +257,8 @@ def download(item, destination, fmt, quality, on_progress, cancelled):
             raise AppError(LIVE_MESSAGE)
         folder = Path(destination) / item.folder
         folder.mkdir(parents=True, exist_ok=True)
-        return result.rename(free_path(folder, file_name(info), fmt))
+        name = safe_name(full_name(item.song, item.artist)) if item.edited else file_name(info)
+        return result.rename(free_path(folder, name, fmt))
 
 
 # First match wins, so specific messages come before general ones

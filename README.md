@@ -4,6 +4,7 @@ A small Mac app that saves the audio of YouTube videos and playlists as MP3 or W
 
 - Add one link, several links or a playlist
 - See the size before you download, for each format and quality
+- Remove tracks you don't want, and edit the song and artist names
 - Choose where the files go
 - Songs are named "Song - Artist", and both names are filled in for your music app
 

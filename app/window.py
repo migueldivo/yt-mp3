@@ -1,13 +1,14 @@
 import threading
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont, QPalette
+from PySide6.QtCore import QEvent, QObject, QSettings, QSignalBlocker, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QIcon, QPalette, QShortcut
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QRadioButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar,
+    QPushButton, QRadioButton, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 from yt_dlp.utils import DownloadCancelled
 
@@ -47,6 +48,33 @@ class Signals(QObject):
     updated = Signal(str, bool)  # message, show it even if the user didn't ask
 
 
+class TrackEditor(QDialog):
+    """Asks for the names that go into the file name and its tags."""
+
+    def __init__(self, parent, item):
+        super().__init__(parent)
+        self.setWindowTitle("Edit track")
+        self.setMinimumWidth(420)
+        self.song = QLineEdit(item.song or item.title)
+        self.artist = QLineEdit(item.artist)
+        hint = QLabel("The file will be named “Song - Artist”, or just the song if there is no artist.")
+        hint.setWordWrap(True)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        save = buttons.button(QDialogButtonBox.Save)
+        self.song.textChanged.connect(lambda text: save.setEnabled(bool(text.strip())))
+        form = QFormLayout(self)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        form.addRow("Song:", self.song)
+        form.addRow("Artist:", self.artist)
+        form.addRow(hint)
+        form.addRow(buttons)
+
+    def names(self):
+        return self.song.text().strip(), self.artist.text().strip()
+
+
 class Window(QWidget):
     def __init__(self):
         super().__init__()
@@ -54,6 +82,9 @@ class Window(QWidget):
         self.items = []
         self.problems = []
         self.found = {}  # (url, whole playlist) -> items, so links are looked up once
+        # Kept apart from the items, which are looked up again whenever the links change
+        self.removed = set()  # (url, whole playlist, video id) of unwanted playlist tracks
+        self.edits = {}  # (video id, playlist folder) -> edited item
         self.request = 0
         self.folder = self.settings.value("folder", "")
         self.cancel = threading.Event()
@@ -100,7 +131,12 @@ class Window(QWidget):
         self.link_box = QGroupBox("1. YouTube links")
         box = QVBoxLayout(self.link_box)
         box.addWidget(self.links)
-        box.addWidget(self.playlists)
+        clear = QPushButton("Clear links")
+        clear.clicked.connect(self.clear_links)
+        link_row = QHBoxLayout()
+        link_row.addWidget(self.playlists, 1)
+        link_row.addWidget(clear)
+        box.addLayout(link_row)
 
         self.formats, format_row = self.choices(
             [("mp3", "MP3 (small files)"), ("wav", "WAV (very large files)")],
@@ -144,12 +180,13 @@ class Window(QWidget):
 
         self.bar = QProgressBar(maximum=1000, textVisible=False)
         self.bar.setAccessibleName("Download progress")
-        self.table = QTreeWidget(rootIsDecorated=False, columnCount=4)
-        self.table.setHeaderLabels(["Title", "Length", "Size", "Status"])
+        self.table = QTreeWidget(rootIsDecorated=False, columnCount=5)
+        self.table.setHeaderLabels(["Title", "Length", "Size", "Status", ""])
         self.table.setAccessibleName("Items to download")
         self.table.header().setStretchLastSection(False)
         self.table.header().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.build_track_buttons()
 
         self.show_files = QPushButton("Show in Finder")
         self.show_files.clicked.connect(
@@ -172,6 +209,33 @@ class Window(QWidget):
         layout.addWidget(self.bar)
         layout.addWidget(self.table, 1)
         layout.addLayout(footer)
+
+    def build_track_buttons(self):
+        """One pencil and trash can, moved to whichever track the mouse is over."""
+        self.track_buttons = QWidget(self.table.viewport())
+        self.track_buttons.setStyleSheet("QToolButton { border: none }")
+        row = QHBoxLayout(self.track_buttons)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        # These are the names of Apple's own symbols, which Qt gets from macOS
+        for icon, label, action in (("pencil", "Edit song and artist", self.edit_track),
+                                    ("trash", "Remove from the list", self.remove_track)):
+            button = QToolButton(autoRaise=True, icon=QIcon.fromTheme(icon), toolTip=label)
+            button.setAccessibleName(label)
+            button.clicked.connect(lambda _=False, action=action: action(
+                self.table.itemAt(self.track_buttons.geometry().center())))
+            row.addWidget(button)
+        self.track_buttons.hide()
+        self.table.header().setSectionResizeMode(4, QHeaderView.Fixed)
+        self.table.header().resizeSection(4, self.track_buttons.sizeHint().width() + 8)
+
+        self.table.setMouseTracking(True)
+        self.table.verticalScrollBar().valueChanged.connect(self.track_buttons.hide)
+        self.table.viewport().installEventFilter(self)
+        for key, action in ((Qt.Key_Return, self.edit_track), (Qt.Key_Backspace, self.remove_track),
+                            (Qt.Key_Delete, self.remove_track)):
+            QShortcut(key, self.table, lambda action=action: action(self.table.currentItem()),
+                      context=Qt.WidgetShortcut)
 
     def choices(self, options, selected):
         """A row of radio buttons. Each button keeps its value as the object name."""
@@ -225,12 +289,74 @@ class Window(QWidget):
             self.show_folder()
         return bool(folder)
 
+    # Editing the list
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.MouseMove:
+            self.show_track_buttons(self.table.itemAt(event.position().toPoint()))
+        elif event.type() in (QEvent.Leave, QEvent.Resize):
+            self.track_buttons.hide()
+        return super().eventFilter(watched, event)
+
+    def show_track_buttons(self, line):
+        # Rows must keep their numbers during a download. A line with a parent is an error message
+        if self.worker or not line or line.parent():
+            self.track_buttons.hide()
+            return
+        area = self.table.visualItemRect(line)
+        header = self.table.header()
+        self.track_buttons.setGeometry(
+            header.sectionViewportPosition(4), area.y(), header.sectionSize(4), area.height())
+        self.track_buttons.show()
+
+    def edit_track(self, line):
+        row = self.table.indexOfTopLevelItem(line) if line else -1
+        if self.worker or row < 0:
+            return
+        item = self.items[row]
+        editor = TrackEditor(self, item)
+        if not editor.exec():
+            return
+        song, artist = editor.names()
+        item = replace(item, title=downloader.full_name(song, artist), song=song, artist=artist, edited=True)
+        self.items[row] = self.edits[item.id, item.folder] = item
+        line.setText(0, item.title)
+        line.setToolTip(0, item.title)
+        line.setText(3, "")  # a file that is already saved keeps its old names
+
+    def remove_track(self, line):
+        row = self.table.indexOfTopLevelItem(line) if line else -1
+        if self.worker or row < 0:
+            return
+        self.track_buttons.hide()
+        item = self.items.pop(row)
+        self.table.takeTopLevelItem(row)
+        self.edits.pop((item.id, item.folder), None)
+        whole = self.playlists.isChecked()
+        text = self.links.toPlainText()
+        sources = [url for url in downloader.parse_links(text)[0]
+                   if any((i.id, i.folder) == (item.id, item.folder) for i in self.found.get((url, whole), []))]
+        if item.folder:
+            self.removed.update((url, whole, item.id) for url in sources)
+        else:
+            with QSignalBlocker(self.links):  # the other tracks don't need another lookup
+                self.links.setPlainText(downloader.without_links(text, sources))
+        self.bar.setValue(0)
+        self.show_summary()
+
     # Links and sizes
+
+    def clear_links(self):
+        self.removed.clear()
+        self.edits.clear()
+        self.links.clear()
+        self.links.setFocus()
 
     def links_changed(self):
         self.request += 1  # results of older lookups are now ignored
         self.items = []
         self.problems = []
+        self.track_buttons.hide()
         self.table.clear()
         self.bar.setValue(0)
         self.main_button.setEnabled(False)
@@ -243,6 +369,9 @@ class Window(QWidget):
         links, bad = downloader.parse_links(self.links.toPlainText())
         whole = self.playlists.isChecked()
         request = self.request
+        # Pasting a playlist again later brings back all its tracks
+        self.removed = {track for track in self.removed if track[0] in links}
+        removed = set(self.removed)
         problems = [f"Not a YouTube video or playlist link: {word}" for word in bad]
 
         def work():
@@ -253,7 +382,7 @@ class Window(QWidget):
                 try:
                     if (url, whole) not in self.found:
                         self.found[url, whole] = downloader.lookup(url, whole)
-                    items += self.found[url, whole]
+                    items += [i for i in self.found[url, whole] if (url, whole, i.id) not in removed]
                 except Exception as error:
                     problems.append(f"{downloader.friendly_error(error)} ({url})")
             self.signals.looked_up.emit(request, list(dict.fromkeys(items)), problems)
@@ -263,9 +392,9 @@ class Window(QWidget):
     def show_items(self, request, items, problems):
         if request != self.request:
             return
-        self.items = items
+        self.items = [self.edits.get((i.id, i.folder), i) for i in items]
         self.problems = problems
-        for item in items:
+        for item in self.items:
             row = QTreeWidgetItem([item.title, format_length(item.duration), "", ""])
             row.setToolTip(0, item.title)
             row.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
@@ -336,6 +465,7 @@ class Window(QWidget):
     def set_busy(self, busy):
         self.link_box.setEnabled(not busy)
         self.settings_box.setEnabled(not busy)
+        self.track_buttons.hide()
         self.main_button.setEnabled(True)
         self.main_button.setText("Cancel" if busy else "Download")
 
