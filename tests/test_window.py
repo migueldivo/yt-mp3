@@ -217,7 +217,7 @@ def test_removed_and_edited_tracks_stay_that_way_when_links_change(mixed, monkey
     assert [i.id for i in downloads] == ["a", "a", "c", "d"]
     assert (downloads[2].song, downloads[2].artist, downloads[2].edited) == ("Song", "Me", True)
 
-    mixed.clear_links()
+    mixed.clear_main()
     assert not mixed.links.toPlainText() and not titles(mixed)
     mixed.links.setPlainText(PLAYLIST)
     mixed.wait(lambda: mixed.main.items and not mixed.main.checking)
@@ -374,6 +374,10 @@ def test_checking_stops_after_two_blocked_links_in_a_row(win, monkeypatch):
     assert tried == list("xayz") and titles(win) == ["a"] and win.main.button.isEnabled()
     assert "Stopped early. 2 of 6 links not checked" in win.main.detail.text()
     assert win.links.toPlainText().split() == links
+    monkeypatch.setattr(downloader, "download", lambda *args: None)
+    win.main.button.click()
+    win.wait(lambda: not win.worker)
+    assert win.links.toPlainText().split() == [url for url in links if url[-1] != "a"]  # still to check
 
     tried.clear()
     win.later_links.setText(" ".join(links))
@@ -381,6 +385,27 @@ def test_checking_stops_after_two_blocked_links_in_a_row(win, monkeypatch):
     win.wait(win.add_button.isEnabled)
     assert tried == list("xyz") and [title for title, _ in later(win)] == ["a"]  # a was already known
     assert win.later_links.text().split() == [url for url in links if url[-1] != "a"]
+
+
+def test_the_links_box_is_emptied_after_a_download(mixed, monkeypatch):
+    def fail_on_b(item, *args):
+        if item.id == "b":
+            raise AppError("No luck")
+
+    monkeypatch.setattr(downloader, "download", fail_on_b)
+    mixed.remove_track(3)
+    mixed.main.button.click()
+    mixed.wait(lambda: not mixed.worker)
+    assert not mixed.links.toPlainText() and titles(mixed) == ["A", "A", "B"]
+    assert mixed.main.button.isEnabled()  # B can be tried again
+
+    mixed.links.setPlainText(PLAYLIST)
+    mixed.wait(lambda: mixed.main.items and not mixed.main.checking)
+    assert titles(mixed) == ["A", "B", "C"] and mixed.main.table.topLevelItem(0).isDisabled()
+    mixed.main.button.click()
+    mixed.wait(lambda: not mixed.worker)
+    mixed.main.clear_button.click()  # with the links already gone
+    assert not titles(mixed) and mixed.main.size.text() == "Add a link to see the size"
 
 
 def test_the_main_list_can_be_cleared(mixed):

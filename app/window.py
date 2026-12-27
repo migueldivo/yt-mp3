@@ -25,6 +25,7 @@ NOTICE = (
 )
 PAUSE = 5, 10  # seconds between songs, as yt-dlp advises, so YouTube is less likely to block us
 LOOK_AROUND = 3000  # milliseconds before the table returns to the song that is downloading
+STOPPED = "Stopped early. "  # starts the message about links that weren't checked because of a block
 NOT_A_LINK = "Not a YouTube video or playlist link: "
 UPDATE_READY = "Update ready. Quit and reopen the app to use it"
 RELEASE_NOTES = "https://github.com/yt-dlp/yt-dlp/releases"
@@ -422,7 +423,7 @@ class Window(QWidget):
         self.main = TrackList(
             self, "Items to download", "Download",
             lambda: "Nothing to download" if self.links.toPlainText().strip() else "Add a link to see the size",
-            self.clear_links,
+            self.clear_main,
             [("clock", "Save for later (⌘L)", ["Ctrl+L"], lambda row: self.save_for_later([row])),
              ("pencil", "Edit song and artist", [Qt.Key_Return], lambda row: self.edit_track(self.main, row)),
              ("trash", "Remove from the list", remove_keys, self.remove_track)])
@@ -469,16 +470,11 @@ class Window(QWidget):
         self.links.setAccessibleName("YouTube links")
         self.links.setFixedHeight(88)
         self.darken_hint(self.links)
-        clear = QPushButton("Clear links")
-        clear.clicked.connect(self.clear_links)
         self.link_box = QWidget()
-        title_row = QHBoxLayout()
-        title_row.addWidget(QLabel("YouTube links"), 1)
-        title_row.addWidget(clear)
         box = QVBoxLayout(self.link_box)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(8)
-        box.addLayout(title_row)
+        box.addWidget(QLabel("YouTube links"))
         box.addWidget(self.links)
 
         self.main_settings = SettingsForm(self)
@@ -651,12 +647,22 @@ class Window(QWidget):
 
     # Links
 
-    def clear_links(self):
+    def clear_main(self):
         self.removed.clear()
         self.edits.clear()
         self.main.saved.clear()
-        self.links.clear()
+        with QSignalBlocker(self.links):  # there may be tracks without links, after a download
+            self.links.clear()
+        self.links_changed()
         self.links.setFocus()
+
+    def empty_links(self):
+        """Make room for new links after a download. Links that a block kept from being checked stay."""
+        stopped = any(problem.startswith(STOPPED) for problem in self.main.problems)
+        links = downloader.parse_links(self.links.toPlainText())[0] if stopped else []
+        with QSignalBlocker(self.links):  # the finished tracks stay in the table
+            self.links.setPlainText("\n".join(url for url in links if url not in self.found))
+        self.removed.clear()  # pasting a playlist again brings back all its tracks
 
     def links_changed(self):
         self.request += 1  # results of older lookups are now ignored
@@ -689,7 +695,7 @@ class Window(QWidget):
             blocked = blocked + 1 if problem.startswith(downloader.BLOCKED_MESSAGE) else 0
             left = len(links) - n
             if blocked == 2 and left:
-                problems.insert(0, f"Stopped early. {left} of {len(links)} links not checked. Try them again later")
+                problems.insert(0, f"{STOPPED}{left} of {len(links)} links not checked. Try them again later")
             yield url, found, not problem, blocked == 2 or not left
             if blocked == 2:
                 return
@@ -838,6 +844,7 @@ class Window(QWidget):
             if again:
                 self.save_for_later(again)
                 text += f"\nMoved {format_count(len(again))} to Saved for later"
+            self.empty_links()
         else:
             for row in reversed(self.batch):
                 if row not in unsaved:
