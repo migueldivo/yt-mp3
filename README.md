@@ -31,12 +31,12 @@ macOS 13 and 14 should work, but haven't been tested.
 <details>
 <summary>Check your download (optional)</summary>
 
-Run `shasum -a 256` followed by the file's path in Terminal. For version 1.0.1 it should show:
+Run `shasum -a 256` followed by the file's path in Terminal. For version 1.0.2 it should show:
 
 | File | SHA-256 |
 |---|---|
-| `yt-mp3-AppleSilicon.dmg` | `baf3daf66a15058fd7d1fce7bf96d667a163fe1f6d82b94e0e97f124866f5545` |
-| `yt-mp3-Intel.dmg` | `318298b402b4b7e4f566e7bd0210fbecc3731696fabb933891185019071c2ce3` |
+| `yt-mp3-AppleSilicon.dmg` | `d992215b9be9c5e22fd95c382e26f079c3ca097dafce10dacf5e97cc21aa637b` |
+| `yt-mp3-Intel.dmg` | `dc958a8413a1a0ef3a475df81e63040c159062ef1a8538f7e323835fce3b421b` |
 
 </details>
 
