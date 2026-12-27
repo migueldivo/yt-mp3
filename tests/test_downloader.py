@@ -65,7 +65,7 @@ def test_free_path_never_overwrites(tmp_path):
     ("Failed to resolve host", "internet"),
     ("[Errno 28] No space left on device", "disk"),
     ("Unsupported URL: https://x", "Copy it again"),
-    ("something new", "Check for updates"),
+    ("something new", "Check for Updates"),
 ])
 def test_friendly_errors(raw, expected):
     assert expected in downloader.friendly_error(DownloadError(raw))
@@ -90,10 +90,10 @@ def test_only_a_block_is_retried_with_another_player(monkeypatch, problem, clien
 
     monkeypatch.setattr(downloader.yt_dlp.YoutubeDL, "extract_info", extract_info)
     if len(clients) == 2:
-        assert downloader.lookup("https://youtu.be/a", False)[0].title == "Song"
+        assert downloader.lookup("https://youtu.be/a")[0].title == "Song"
     else:
         with pytest.raises(DownloadError):
-            downloader.lookup("https://youtu.be/a", False)
+            downloader.lookup("https://youtu.be/a")
     assert used == clients
 
 

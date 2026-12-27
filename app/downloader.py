@@ -139,9 +139,11 @@ def _extract(url, options, download):
         return ydl.extract_info(url, download=download)
 
 
-def lookup(url, whole_playlist):
-    """Return the Items behind a link without downloading any audio."""
-    options = _options(extract_flat="in_playlist", noplaylist=not whole_playlist)
+def lookup(url):
+    """Return the Items behind a link without downloading any audio.
+
+    A link to a video that is part of a playlist gives only the video."""
+    options = _options(extract_flat="in_playlist", noplaylist=True)
     info = _extract(url, options, download=False)
     if info.get("_type") != "playlist":
         if info.get("live_status") in ("is_live", "is_upcoming"):
@@ -317,4 +319,4 @@ def friendly_error(error):
     for needle, message in _ERRORS:
         if needle in text:
             return message
-    return "Something went wrong. Click “Check for updates”, then try again."
+    return "Something went wrong. Choose “Check for Updates…” in the yt-mp3 menu, then try again."

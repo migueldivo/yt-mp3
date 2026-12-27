@@ -15,7 +15,7 @@ def self_test(url, folder):
     if release:
         updater.install(release)
     print("newer yt-dlp:", release and release["info"]["version"])
-    item = downloader.lookup(url, False)[0]
+    item = downloader.lookup(url)[0]
     for fmt in ("mp3", "wav"):
         path = downloader.download(item, folder, fmt, "Low", lambda part: None, lambda: False)
         print(path, path.stat().st_size, "estimated", downloader.estimate_bytes([item], fmt, "Low"))

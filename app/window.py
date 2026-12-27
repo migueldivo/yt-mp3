@@ -6,11 +6,11 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QSettings, QSignalBlocker, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont, QIcon, QPalette, QShortcut
+from PySide6.QtGui import QAction, QDesktopServices, QFont, QIcon, QPalette, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar,
-    QPushButton, QRadioButton, QTabWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QMenuBar, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QRadioButton, QStackedWidget, QTabBar, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 from yt_dlp.utils import DownloadCancelled
 
@@ -50,8 +50,9 @@ def format_count(files):
 
 class Signals(QObject):
     """Carries results from background threads to the window."""
-    looked_up = Signal(int, list, list)  # request number, items, problems
-    later_found = Signal(list, list, str)  # items, problems, links to leave in the field
+    # Both are sent after every link, so its tracks show up while the rest are checked
+    looked_up = Signal(int, list, list, int, int)  # request number, new items, all problems, links checked, links
+    later_found = Signal(list, list, str, bool)  # new items, all problems, links to leave in the field, finished
     progress = Signal(int, float)  # place in the batch, 0 to 1
     item_done = Signal(int, str)  # place in the batch, error message or ""
     finished = Signal()
@@ -86,11 +87,11 @@ class TrackEditor(QDialog):
         return self.song.text().strip(), self.artist.text().strip()
 
 
-class SettingsBox(QGroupBox):
+class SettingsForm(QWidget):
     """Format, quality and folder. Both tabs have one, and they always show the same choices."""
 
-    def __init__(self, owner, title):
-        super().__init__(title)
+    def __init__(self, owner):
+        super().__init__()
         self.owner = owner
         self.formats, format_row = self.choices(
             "format", [("mp3", "MP3 (small files)"), ("wav", "WAV (very large files)")])
@@ -108,7 +109,9 @@ class SettingsBox(QGroupBox):
         folder_row.addWidget(change)
         form = QFormLayout(self)
         form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-        form.setVerticalSpacing(12)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setVerticalSpacing(8)
+        form.setLabelAlignment(Qt.AlignLeft)  # in line with the field above and the table below
         form.addRow("Format:", format_row)
         form.addRow("Audio quality:", self.quality_row)
         form.addRow("Save in:", folder_row)
@@ -138,9 +141,9 @@ class SettingsBox(QGroupBox):
 
 
 class TrackList(QWidget):
-    """A tab: tracks with their total size, a download button and progress. Window lays them out."""
+    """A tab: a way to add links, the settings, the tracks, and their total size with a download button."""
 
-    def __init__(self, owner, name, button_text, empty_text, actions):
+    def __init__(self, owner, name, button_text, empty_text, clear, actions):
         """empty_text is a function. Each action is (icon, label, keys, function of a row number)."""
         super().__init__()
         self.owner = owner
@@ -148,6 +151,7 @@ class TrackList(QWidget):
         self.empty_text = empty_text
         self.items = []
         self.problems = []  # links that didn't work
+        self.checking = ""  # shown instead of the size while there are links to check
         self.saved = set()  # (item, folder, format, quality), so nothing is saved twice
 
         self.size = QLabel()
@@ -157,17 +161,30 @@ class TrackList(QWidget):
         self.detail = QLabel()
         self.detail.setWordWrap(True)
         self.detail.setAlignment(Qt.AlignTop)
-        self.detail.setMinimumHeight(self.detail.fontMetrics().lineSpacing())
-        self.count = QLabel()
         self.button = QPushButton(button_text)
         self.button.setMinimumWidth(120)
         self.button.clicked.connect(lambda: owner.download_or_cancel(self))
+        self.show_files = QPushButton("Show in Finder")
+        self.show_files.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(owner.folder)))
+        self.show_files.hide()  # until something is saved
+        self.clear_button = QPushButton("Clear list")
+        self.clear_button.clicked.connect(clear)
         self.summary = QHBoxLayout()
         self.summary.addWidget(self.size, 1)
+        self.summary.addWidget(self.clear_button)
+        self.summary.addWidget(self.show_files)
         self.summary.addWidget(self.button)
 
+        self.progress = QWidget()  # only there during a download
         self.bar = QProgressBar(maximum=1000, textVisible=False)
         self.bar.setAccessibleName("Download progress")
+        self.count = QLabel()
+        row = QHBoxLayout(self.progress)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        row.addWidget(self.bar, 1)
+        row.addWidget(self.count)
+        self.progress.hide()
         self.table = QTreeWidget(rootIsDecorated=False, columnCount=5)
         self.table.setHeaderLabels(["Title", "Length", "Size", "Status", ""])
         self.table.setAccessibleName(name)
@@ -184,6 +201,20 @@ class TrackList(QWidget):
         self.look_around = QTimer(self, singleShot=True, interval=LOOK_AROUND)
         self.look_around.timeout.connect(self.show_current)
         self.table.verticalScrollBar().valueChanged.connect(self.scrolled)
+
+    def lay_out(self, links, settings):
+        bottom = QVBoxLayout()
+        bottom.setSpacing(4)
+        bottom.addLayout(self.summary)
+        bottom.addWidget(self.detail)
+        bottom.addWidget(self.progress)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
+        layout.addWidget(links)
+        layout.addWidget(settings)
+        layout.addWidget(self.table, 1)
+        layout.addLayout(bottom)
 
     def build_track_buttons(self, actions):
         """One set of buttons, moved to whichever track the mouse is over."""
@@ -275,7 +306,8 @@ class TrackList(QWidget):
         self.items = []
         self.problems = []
         self.table.clear()
-        self.bar.setValue(0)
+        self.show_files.hide()
+        self.clear_button.setEnabled(False)
 
     def rename(self, row, item):
         self.items[row] = item
@@ -306,6 +338,7 @@ class TrackList(QWidget):
     # Sizes
 
     def show_summary(self):
+        self.show_files.hide()  # it belongs to the last download's result, which this replaces
         folder, fmt, quality = self.owner.output
         rows = set(self.unsaved())
         for row, item in enumerate(self.items):
@@ -318,7 +351,8 @@ class TrackList(QWidget):
                 self.set_status(row, "")
             line.setDisabled(row not in rows)
         if not self.owner.worker:
-            self.button.setEnabled(bool(rows))
+            self.button.setEnabled(bool(rows) and not self.checking)
+            self.clear_button.setEnabled(bool(self.items))
 
         items = [self.items[row] for row in rows]
         saved = len(self.items) - len(items)
@@ -332,6 +366,8 @@ class TrackList(QWidget):
                 lines.append(f"Not counting {unknown} with an unknown length")
         else:
             self.size.setText("Everything is saved" if saved else self.empty_text())
+        if self.checking:
+            self.size.setText(self.checking)
         if saved:
             lines.append(f"{format_count(saved)} already saved")
         lines += self.problems[:3]
@@ -344,9 +380,9 @@ class Window(QWidget):
     def __init__(self):
         super().__init__()
         self.settings = QSettings("yt-mp3", "yt-mp3")
-        self.found = {}  # (url, whole playlist) -> items, so links are looked up once
+        self.found = {}  # url -> items, so links are looked up once
         # Kept apart from the items, which are looked up again whenever the links change
-        self.removed = set()  # (url, whole playlist, video id) of unwanted playlist tracks
+        self.removed = set()  # (url, video id) of unwanted playlist tracks
         self.edits = {}  # (video id, playlist folder) -> edited item
         self.request = 0
         self.folder = self.settings.value("folder", "")
@@ -371,7 +407,6 @@ class Window(QWidget):
         self.typing = QTimer(self, singleShot=True, interval=600)
         self.typing.timeout.connect(self.look_up)
         self.links.textChanged.connect(self.links_changed)
-        self.playlists.toggled.connect(self.links_changed)
         for item in json.loads(self.settings.value("later", "[]")):
             self.later.add(Item(**item))
         self.settings_changed()
@@ -381,45 +416,49 @@ class Window(QWidget):
 
     def build(self):
         self.setWindowTitle("yt-mp3")
-        self.resize(640, 800)
+        self.resize(640, 720)
 
         remove_keys = Qt.Key_Backspace, Qt.Key_Delete
         self.main = TrackList(
             self, "Items to download", "Download",
             lambda: "Nothing to download" if self.links.toPlainText().strip() else "Add a link to see the size",
+            self.clear_links,
             [("clock", "Save for later (⌘L)", ["Ctrl+L"], lambda row: self.save_for_later([row])),
              ("pencil", "Edit song and artist", [Qt.Key_Return], lambda row: self.edit_track(self.main, row)),
              ("trash", "Remove from the list", remove_keys, self.remove_track)])
         self.later = TrackList(
-            self, "Saved for later", "Download all", lambda: "Nothing saved for later",
+            self, "Saved for later", "Download all", lambda: "Nothing saved for later", self.clear_later,
             [("arrow.down.circle", "Download this song (⌘D)", ["Ctrl+D"], lambda row: self.download(self.later, [row])),
              ("pencil", "Edit song and artist", [Qt.Key_Return], lambda row: self.edit_track(self.later, row)),
              ("trash", "Remove from the list", remove_keys, self.remove_later)])
 
-        self.tabs = QTabWidget()
+        # Not a QTabWidget, which draws a frame around its pages
+        self.tabs = QTabBar(drawBase=False)
+        self.tabs.setAccessibleName("Lists")
+        pages = QStackedWidget()
+        self.tabs.currentChanged.connect(pages.setCurrentIndex)
         self.build_main()
         self.build_later()
         for tracks in (self.main, self.later):
-            tracks.layout().setContentsMargins(16, 12, 16, 16)
-            tracks.layout().setSpacing(16)
-            self.tabs.addTab(tracks, "Download")  # later_changed names the second one
-
-        self.show_files = QPushButton("Show in Finder")
-        self.show_files.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.folder)))
-        self.update_button = QPushButton("Check for updates")
-        self.update_button.clicked.connect(lambda: self.check_updates(True))
+            pages.addWidget(tracks)
+            self.tabs.addTab("Download")  # later_changed names the second one
         self.update_label = QLabel()
-        footer = QHBoxLayout()
-        footer.addWidget(self.show_files)
-        footer.addWidget(self.update_label, 1, Qt.AlignRight)
-        footer.addWidget(self.update_button)
+        self.update_label.hide()
+        self.build_menu()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 16)
-        layout.setSpacing(12)
-        layout.addWidget(self.tabs, 1)
-        layout.addLayout(footer)
+        layout.setContentsMargins(20, 12, 20, 20)
+        layout.setSpacing(16)
+        layout.addWidget(self.tabs, 0, Qt.AlignHCenter)
+        layout.addWidget(pages, 1)
+        layout.addWidget(self.update_label)
+
+    def build_menu(self):
+        self.menu_bar = QMenuBar()  # without a parent, so macOS shows it for every window
+        self.update_action = QAction("Check for Updates…", self)
+        self.update_action.setMenuRole(QAction.ApplicationSpecificRole)  # moves it to the yt-mp3 menu
+        self.update_action.triggered.connect(lambda: self.check_updates(True))
+        self.menu_bar.addMenu("yt-mp3").addAction(self.update_action)
 
     def build_main(self):
         self.links = QPlainTextEdit(tabChangesFocus=True)
@@ -428,28 +467,22 @@ class Window(QWidget):
             "https://www.youtube.com/watch?v=…\n\n"
             "For several links, put each one on its own line")
         self.links.setAccessibleName("YouTube links")
-        self.links.setFixedHeight(104)
+        self.links.setFixedHeight(88)
         self.darken_hint(self.links)
-        self.playlists = QCheckBox("If a video is part of a playlist, get the whole playlist")
-        self.link_box = QGroupBox("1. YouTube links")
-        box = QVBoxLayout(self.link_box)
-        box.addWidget(self.links)
         clear = QPushButton("Clear links")
         clear.clicked.connect(self.clear_links)
-        link_row = QHBoxLayout()
-        link_row.addWidget(self.playlists, 1)
-        link_row.addWidget(clear)
-        box.addLayout(link_row)
+        self.link_box = QWidget()
+        title_row = QHBoxLayout()
+        title_row.addWidget(QLabel("YouTube links"), 1)
+        title_row.addWidget(clear)
+        box = QVBoxLayout(self.link_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(8)
+        box.addLayout(title_row)
+        box.addWidget(self.links)
 
-        self.main_settings = SettingsBox(self, "2. Settings")
-        layout = QVBoxLayout(self.main)
-        layout.addWidget(self.link_box)
-        layout.addWidget(self.main_settings)
-        layout.addLayout(self.main.summary)
-        layout.addWidget(self.main.detail)
-        layout.addWidget(self.main.count)
-        layout.addWidget(self.main.bar)
-        layout.addWidget(self.main.table, 1)
+        self.main_settings = SettingsForm(self)
+        self.main.lay_out(self.link_box, self.main_settings)
 
     def build_later(self):
         self.later_links = QLineEdit(placeholderText="Paste video or playlist links here")
@@ -458,24 +491,14 @@ class Window(QWidget):
         self.darken_hint(self.later_links)
         self.add_button = QPushButton("Add")
         self.add_button.clicked.connect(self.look_up_later)
-        self.add_box = QGroupBox("Add songs to download later")
+        self.add_box = QWidget()
         row = QHBoxLayout(self.add_box)
+        row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.later_links, 1)
         row.addWidget(self.add_button)
 
-        self.clear_button = QPushButton("Clear list")
-        self.clear_button.clicked.connect(self.clear_later)
-        self.later.summary.insertWidget(1, self.clear_button)
-
-        self.later_settings = SettingsBox(self, "Settings")
-        layout = QVBoxLayout(self.later)
-        layout.addWidget(self.add_box)
-        layout.addWidget(self.later.table, 1)
-        layout.addWidget(self.later_settings)
-        layout.addLayout(self.later.summary)
-        layout.addWidget(self.later.detail)
-        layout.addWidget(self.later.count)
-        layout.addWidget(self.later.bar)
+        self.later_settings = SettingsForm(self)
+        self.later.lay_out(self.add_box, self.later_settings)
 
     def darken_hint(self, field):
         palette = field.palette()  # the default hint is too faint to read
@@ -507,7 +530,6 @@ class Window(QWidget):
     def settings_changed(self):
         self.main_settings.show_choices()
         self.later_settings.show_choices()
-        self.show_files.setEnabled(bool(self.folder))
         self.main.show_summary()
         self.later.show_summary()
 
@@ -535,19 +557,17 @@ class Window(QWidget):
 
     def remove_track(self, row):
         self.take_track(row)
-        self.main.bar.setValue(0)
         self.main.show_summary()
 
     def take_track(self, row):
         """Remove a track from the main list, and make sure its link doesn't bring it back."""
         item = self.main.take(row)
         self.edits.pop((item.id, item.folder), None)
-        whole = self.playlists.isChecked()
         text = self.links.toPlainText()
         sources = [url for url in downloader.parse_links(text)[0]
-                   if any((i.id, i.folder) == (item.id, item.folder) for i in self.found.get((url, whole), []))]
+                   if any((i.id, i.folder) == (item.id, item.folder) for i in self.found.get(url, []))]
         if item.folder:
-            self.removed.update((url, whole, item.id) for url in sources)
+            self.removed.update((url, item.id) for url in sources)
         else:
             with QSignalBlocker(self.links):  # the other tracks don't need another lookup
                 self.links.setPlainText(downloader.without_links(text, sources))
@@ -580,7 +600,6 @@ class Window(QWidget):
         self.keep_later()
         count = len(self.later.items)
         self.tabs.setTabText(1, f"Saved for later ({count})" if count else "Saved for later")
-        self.clear_button.setEnabled(bool(count) and not self.worker)
         self.later.show_summary()
 
     def remove_later(self, row):
@@ -604,27 +623,30 @@ class Window(QWidget):
         self.add_button.setText("Checking…")
 
         def work():
-            items, problems, done = [], [NOT_A_LINK + word for word in bad], []
-            for url in links:
-                found, problem = self.find(url, False)
-                items += found
-                if problem:
-                    problems.append(problem)
-                else:
+            problems, done = [NOT_A_LINK + word for word in bad], []
+
+            def send(items, finished):
+                # Links that didn't work stay in the field, to fix or try again
+                rest = downloader.without_links(text, done).replace("\n", " ")
+                self.signals.later_found.emit(items, list(problems), rest, finished)
+
+            for url, found, worked, _ in self.check(links, problems):
+                if worked:
                     done.append(url)
-            # Links that didn't work stay in the field, to fix or try again
-            self.signals.later_found.emit(items, problems, downloader.without_links(text, done).replace("\n", " "))
+                send(found, False)
+            send([], True)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def add_later(self, items, problems, rest):
+    def add_later(self, items, problems, rest, finished):
         for item in items:
             self.put_later(item)
         self.later.problems = problems
         self.later_links.setText(rest)
-        self.later_links.setEnabled(True)
-        self.add_button.setEnabled(True)
-        self.add_button.setText("Add")
+        if finished:
+            self.later_links.setEnabled(True)
+            self.add_button.setEnabled(True)
+            self.add_button.setText("Add")
         self.later_changed()
 
     # Links
@@ -641,44 +663,62 @@ class Window(QWidget):
         self.main.clear()
         self.main.button.setEnabled(False)
         has_text = bool(self.links.toPlainText().strip())
-        self.main.size.setText("Checking links…" if has_text else self.main.empty_text())
+        self.main.checking = "Checking links…" if has_text else ""
+        self.main.size.setText(self.main.checking or self.main.empty_text())
         self.main.detail.clear()
         self.typing.start()
 
-    def find(self, url, whole):
+    def find(self, url):
         """The items behind a link, and what went wrong if there are none. Runs in a thread."""
         try:
-            if (url, whole) not in self.found:
-                self.found[url, whole] = downloader.lookup(url, whole)
-            return self.found[url, whole], ""
+            if url not in self.found:
+                self.found[url] = downloader.lookup(url)
+            return self.found[url], ""
         except Exception as error:
             return [], f"{downloader.friendly_error(error)} ({url})"
 
+    def check(self, links, problems):
+        """Find the links one at a time, and stop when YouTube blocks two in a row. Runs in a thread.
+
+        Yields (link, items, whether it worked, whether it was the last), and adds to the problems."""
+        blocked = 0
+        for n, url in enumerate(links, 1):
+            found, problem = self.find(url)
+            if problem:
+                problems.append(problem)
+            blocked = blocked + 1 if problem.startswith(downloader.BLOCKED_MESSAGE) else 0
+            left = len(links) - n
+            if blocked == 2 and left:
+                problems.insert(0, f"Stopped early. {left} of {len(links)} links not checked. Try them again later")
+            yield url, found, not problem, blocked == 2 or not left
+            if blocked == 2:
+                return
+
     def look_up(self):
         links, bad = downloader.parse_links(self.links.toPlainText())
-        whole = self.playlists.isChecked()
         request = self.request
         # Pasting a playlist again later brings back all its tracks
         self.removed = {track for track in self.removed if track[0] in links}
         removed = set(self.removed)
         problems = [NOT_A_LINK + word for word in bad]
 
+        self.show_items(request, [], problems, 0, len(links))
+
         def work():
-            items = []
-            for url in links:
+            seen = set()  # a track can be behind several links
+            for n, (url, found, _, last) in enumerate(self.check(links, problems), 1):
                 if request != self.request:
                     return
-                found, problem = self.find(url, whole)
-                items += [i for i in found if (url, whole, i.id) not in removed]
-                if problem:
-                    problems.append(problem)
-            self.signals.looked_up.emit(request, list(dict.fromkeys(items)), problems)
+                items = [i for i in dict.fromkeys(found) if i not in seen and (url, i.id) not in removed]
+                seen.update(items)
+                self.signals.looked_up.emit(request, items, list(problems), len(links) if last else n, len(links))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def show_items(self, request, items, problems):
+    def show_items(self, request, items, problems, checked, total):
         if request != self.request:
             return
+        self.main.checking = f"Checking link {checked + 1} of {total}…" if checked < total else ""
         for item in items:
             self.main.add(self.edits.get((item.id, item.folder), item))
         self.main.problems = problems
@@ -706,6 +746,8 @@ class Window(QWidget):
         self.cancel.clear()
         tracks.show_summary()  # instead of the last download's result
         self.show_count()
+        tracks.bar.setValue(0)
+        tracks.progress.show()
         for row in self.batch:
             tracks.set_status(row, "Waiting")
         # Plain values, so the thread never reads from the window
@@ -740,7 +782,8 @@ class Window(QWidget):
         self.signals.finished.emit()
 
     def set_busy(self, busy):
-        for box in (self.link_box, self.main_settings, self.later_settings, self.add_box, self.clear_button):
+        for box in (self.link_box, self.main_settings, self.later_settings, self.add_box,
+                    self.main.clear_button, self.later.clear_button):
             box.setEnabled(not busy)
         for tracks in (self.main, self.later):
             tracks.track_buttons.hide()
@@ -748,7 +791,7 @@ class Window(QWidget):
             tracks.button.setText("Cancel" if busy and tracks is self.active else tracks.button_text)
 
     def show_count(self):
-        """The last line above the progress bar."""
+        """The text next to the progress bar."""
         failed = f", {self.failed} failed" if self.failed else ""
         self.active.count.setText(f"{self.done} of {len(self.batch)} downloaded{failed}")
 
@@ -778,13 +821,14 @@ class Window(QWidget):
         self.worker = None
         self.set_busy(False)
         tracks.follow(None)
-        tracks.count.clear()
+        tracks.progress.hide()
         unsaved = set(tracks.unsaved())
         failed = [row for row in self.batch if row in unsaved]
         not_tried = [row for row in failed if tracks.status(row)[0] != "Failed"]
         for row in not_tried:
             tracks.set_status(row, "Cancelled" if cancelled else "Not tried")
-        text = f"Saved {len(self.batch) - len(failed)} of {len(self.batch)} in {self.folder}"
+        saved = len(self.batch) - len(failed)
+        text = f"Saved {saved} of {len(self.batch)} in {self.folder}"
         if not_tried and not cancelled:
             text = f"Stopped early. {downloader.BLOCKED_MESSAGE}\n{text}"
 
@@ -801,8 +845,7 @@ class Window(QWidget):
             tracks.saved.clear()
         self.main.show_summary()
         self.later_changed()
-        if cancelled:
-            tracks.bar.setValue(0)
+        tracks.show_files.setVisible(saved > 0)
         tracks.size.setText("Cancelled" if cancelled else "Finished with problems" if failed else "Done")
         tracks.detail.setText(text)
 
@@ -825,6 +868,7 @@ class Window(QWidget):
     # Updates
 
     def check_updates(self, asked):
+        self.show_update("Checking for updates…", asked)
         def work():
             release = updater.latest_release()
             if not release:
@@ -863,7 +907,7 @@ class Window(QWidget):
             "working when YouTube changes.</p>"
             f"<p>Released on {released:%B} {released.day}, {released.year}. "
             f"<a href='{RELEASE_NOTES}'>See what's new</a></p>"
-            "<p>If you skip it, you can still get it with “Check for updates”.</p>")
+            "<p>If you skip it, you can still get it with “Check for Updates…” in the yt-mp3 menu.</p>")
         update = box.addButton("Update", QMessageBox.AcceptRole)
         # The default, so pressing Return while pasting a link can't install anything
         box.setDefaultButton(box.addButton("Skip for now", QMessageBox.RejectRole))
@@ -871,7 +915,7 @@ class Window(QWidget):
         return box.clickedButton() is update
 
     def run_update(self, work, asked):
-        self.update_button.setEnabled(False)
+        self.update_action.setEnabled(False)
 
         def safely():
             try:
@@ -884,6 +928,7 @@ class Window(QWidget):
         threading.Thread(target=safely, daemon=True).start()
 
     def show_update(self, message, show):
-        self.update_button.setEnabled(True)
+        self.update_action.setEnabled(True)
         if show:
             self.update_label.setText(message)
+            self.update_label.show()

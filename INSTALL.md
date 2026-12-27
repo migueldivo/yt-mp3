@@ -17,10 +17,10 @@ You only do this once. The message appears because the app isn't registered with
 ## Use
 
 1. Copy the link of a YouTube video or playlist and paste it into the box at the top. For several links, put each one on its own line.
-2. Choose **MP3** or **WAV**, and the quality. The size is shown below. For listening, MP3 at Medium is a good choice.
-3. To change the list, move the mouse over a track. Click the pencil to edit the song and artist, the trash can to remove the track, or the clock to save it for later. You can also select a track and press Return, Delete or ⌘L.
+2. Choose **MP3** or **WAV**, and the quality. The size is shown at the bottom. For listening, MP3 at Medium is a good choice.
+3. To change the list, move the mouse over a track. Click the pencil to edit the song and artist, the trash can to remove the track, or the clock to save it for later. You can also select a track and press Return, Delete or ⌘L. **Clear list** removes all tracks and links.
 4. Click **Download**. The first time, the app asks where to save your files. It waits 5 to 10 seconds between songs, so YouTube is less likely to block you. Songs turn gray once they are saved.
-5. Click **Show in Finder** to see them.
+5. When the download has finished, click **Show in Finder** to see your files.
 
 ## Saved for later
 
@@ -35,6 +35,6 @@ You can change the format, quality and folder here too. Both tabs share the same
 
 ## If something goes wrong
 
-- **Downloads stopped working:** click **Check for updates**, then **Update**. When the update is ready, quit the app and open it again.
+- **Downloads stopped working:** open the **yt-mp3** menu at the top left of the screen, choose **Check for Updates…**, then click **Update**. When the update is ready, quit the app and open it again.
 - **"YouTube is blocking this connection":** connect to another network, such as your phone's hotspot, then click **Download all** on the **Saved for later** tab. The block is on your internet connection, so restarting the Mac or clearing Safari doesn't help. It can last longer than an hour.
 - **One video fails but others work:** the reason is shown under its name in the list.

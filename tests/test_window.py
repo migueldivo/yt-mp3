@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -17,7 +18,7 @@ def win(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     ini = str(tmp_path / "settings.ini")
     monkeypatch.setattr(window, "QSettings", lambda *a: QSettings(ini, QSettings.IniFormat))
-    monkeypatch.setattr(downloader, "lookup", lambda url, whole: [Item("a", "A", 60), Item("b", "B", 60)])
+    monkeypatch.setattr(downloader, "lookup", lambda url: [Item("a", "A", 60), Item("b", "B", 60)])
     monkeypatch.setattr(window, "PAUSE", (0, 0))
     win = window.Window()
     win.folder = str(tmp_path)
@@ -41,7 +42,7 @@ def later(win):
 def test_size_follows_settings_and_a_failed_item_can_be_retried(win, monkeypatch):
     assert not win.main.button.isEnabled()
     win.links.setPlainText("https://youtu.be/a")
-    win.wait(lambda: win.main.items)
+    win.wait(lambda: win.main.items and not win.main.checking)
     assert win.main.size.text() == "About 1.9 MB"
     win.main_settings.formats.buttons()[1].click()
     assert win.main.size.text() == "About 21 MB"
@@ -70,12 +71,15 @@ def test_cancel_stops_the_rest(win, monkeypatch):
 
     monkeypatch.setattr(downloader, "download", until_cancelled)
     win.links.setPlainText("https://youtu.be/a")
-    win.wait(lambda: win.main.items)
+    win.wait(lambda: win.main.items and not win.main.checking)
+    assert win.main.progress.isHidden()
     win.main.button.click()
     assert win.main.button.text() == "Cancel" and not win.link_box.isEnabled()
+    assert not win.main.progress.isHidden() and win.later.progress.isHidden()
     win.main.button.click()
     win.wait(lambda: not win.worker)
     assert later(win) == [("A", "Cancelled"), ("B", "Cancelled")]
+    assert win.main.progress.isHidden() and win.main.show_files.isHidden()  # nothing was saved
     assert not win.main.items and not win.links.toPlainText()
     assert win.link_box.isEnabled() and win.main.button.text() == "Download"
 
@@ -84,7 +88,7 @@ def test_cancel_does_not_wait_for_the_pause(win, monkeypatch):
     monkeypatch.setattr(window, "PAUSE", (60, 60))
     monkeypatch.setattr(downloader, "download", lambda *args: None)
     win.links.setPlainText("https://youtu.be/a")
-    win.wait(lambda: win.main.items)
+    win.wait(lambda: win.main.items and not win.main.checking)
     win.main.button.click()
     win.wait(lambda: win.main.table.topLevelItem(0).text(3) == "Saved")
     assert win.worker and win.main.table.topLevelItem(1).text(3) == "Waiting"
@@ -103,10 +107,10 @@ def test_two_blocked_songs_in_a_row_stop_the_rest(win, monkeypatch):
 
     monkeypatch.setattr(downloader, "download", blocked_on_x)
     # Identical tracks are merged, so give each its own folder
-    monkeypatch.setattr(downloader, "lookup", lambda url, whole: [
+    monkeypatch.setattr(downloader, "lookup", lambda url: [
         Item(i, i, 60, str(n)) for n, i in enumerate("xaxxb")])
     win.links.setPlainText("https://youtu.be/a")
-    win.wait(lambda: win.main.items)
+    win.wait(lambda: win.main.items and not win.main.checking)
     win.main.button.click()
     win.wait(lambda: not win.worker)
     assert tried == list("xaxx")
@@ -134,7 +138,7 @@ def test_updates_need_consent_and_a_skipped_one_is_not_offered_again(win, monkey
 
     def check(asked):
         win.check_updates(asked)
-        win.wait(win.update_button.isEnabled)
+        win.wait(win.update_action.isEnabled)
 
     check(False)
     check(False)  # the next launch
@@ -180,9 +184,9 @@ def mixed(win, monkeypatch):
         PLAYLIST: [Item("a", "A", 60, "P"), Item("b", "B", 60, "P"), Item("c", "C", 60, "P")],
         "https://youtu.be/d": [Item("d", "D", 60)],
     }
-    monkeypatch.setattr(downloader, "lookup", lambda url, whole: found[url])
+    monkeypatch.setattr(downloader, "lookup", lambda url: found[url])
     win.links.setPlainText(f"{VIDEO}\n{PLAYLIST}")
-    win.wait(lambda: win.main.items)
+    win.wait(lambda: win.main.items and not win.main.checking)
     assert titles(win) == ["A", "A", "B", "C"]
     return win
 
@@ -202,7 +206,7 @@ def test_removed_and_edited_tracks_stay_that_way_when_links_change(mixed, monkey
     rename(monkeypatch, "Song", "Me")
     mixed.edit_track(mixed.main, 2)
     mixed.links.appendPlainText("https://youtu.be/d")
-    mixed.wait(lambda: mixed.main.items)
+    mixed.wait(lambda: mixed.main.items and not mixed.main.checking)
     assert titles(mixed) == ["A", "A", "Song - Me", "D"]
 
     downloads = []
@@ -216,14 +220,14 @@ def test_removed_and_edited_tracks_stay_that_way_when_links_change(mixed, monkey
     mixed.clear_links()
     assert not mixed.links.toPlainText() and not titles(mixed)
     mixed.links.setPlainText(PLAYLIST)
-    mixed.wait(lambda: mixed.main.items)
+    mixed.wait(lambda: mixed.main.items and not mixed.main.checking)
     assert titles(mixed) == ["A", "B", "C"]
 
 
 def test_removing_everything_leaves_nothing_to_download(win, monkeypatch):
-    monkeypatch.setattr(downloader, "lookup", lambda url, whole: [Item("a", "A", 60)])
+    monkeypatch.setattr(downloader, "lookup", lambda url: [Item("a", "A", 60)])
     win.links.setPlainText("youtu.be/a, https://www.youtube.com/watch?v=a")  # the same video twice
-    win.wait(lambda: win.main.items)
+    win.wait(lambda: win.main.items and not win.main.checking)
     win.remove_track(0)
     assert not win.links.toPlainText() and not win.main.button.isEnabled()
     assert win.main.size.text() == "Add a link to see the size"
@@ -266,9 +270,10 @@ def test_a_saved_track_is_finished_until_the_settings_change(win, monkeypatch):
     downloads = []
     monkeypatch.setattr(downloader, "download", lambda item, folder, fmt, *args: downloads.append((item.id, fmt)))
     win.links.setPlainText("https://youtu.be/a")
-    win.wait(lambda: win.main.items)
+    win.wait(lambda: win.main.items and not win.main.checking)
     win.main.button.click()
     win.wait(lambda: not win.worker)
+    assert not win.main.show_files.isHidden() and win.later.show_files.isHidden()
     first = win.main.table.topLevelItem(0)
     win.main.show_track_buttons(first)
     assert win.main.track_buttons.isHidden()
@@ -276,7 +281,8 @@ def test_a_saved_track_is_finished_until_the_settings_change(win, monkeypatch):
     assert titles(win) == ["A", "B"] and not win.main.button.isEnabled()
 
     win.links.appendPlainText("https://youtu.be/b")  # the list is looked up again
-    win.wait(lambda: win.main.items)
+    assert win.main.show_files.isHidden()
+    win.wait(lambda: win.main.items and not win.main.checking)
     assert win.main.table.topLevelItem(0).isDisabled() and not win.main.button.isEnabled()
 
     win.main_settings.formats.buttons()[1].click()
@@ -294,7 +300,7 @@ def test_saving_for_later_survives_a_restart_and_new_links(mixed, monkeypatch):
     assert titles(mixed) == ["A", "C"] and later(mixed) == [("A", ""), ("Söng - Me", "")]
     assert mixed.links.toPlainText() == PLAYLIST
     mixed.links.appendPlainText("https://youtu.be/d")
-    mixed.wait(lambda: mixed.main.items)
+    mixed.wait(lambda: mixed.main.items and not mixed.main.checking)
     assert titles(mixed) == ["A", "C", "D"]
 
     again = window.Window()
@@ -318,14 +324,78 @@ def test_a_long_playlist_does_not_measure_every_row(win):
         assert tracks.table.header().resizeContentsPrecision() == 0
 
 
+def test_tracks_show_up_while_other_links_are_checked(win, monkeypatch):
+    allowed = threading.Semaphore(0)
+
+    def lookup(url):
+        assert allowed.acquire(timeout=5)
+        return [Item(url[-1], url[-1], 60)]
+
+    monkeypatch.setattr(downloader, "lookup", lookup)
+    links = " ".join(f"https://youtu.be/{i}" for i in "abc")
+    win.links.setPlainText(links)
+    allowed.release()
+    win.wait(lambda: win.main.items)
+    assert titles(win) == ["a"] and win.main.size.text() == "Checking link 2 of 3…"
+    allowed.release()
+    win.wait(lambda: len(win.main.items) == 2)
+    win.remove_track(0)  # the rest still arrive, and Download waits for them
+    assert titles(win) == ["b"] and not win.main.button.isEnabled()
+    assert win.main.size.text() == "Checking link 3 of 3…"
+    allowed.release()
+    win.wait(win.main.button.isEnabled)
+    assert titles(win) == ["b", "c"] and win.main.size.text().startswith("About")
+
+    win.found.clear()
+    win.later_links.setText(links)
+    win.look_up_later()
+    allowed.release()
+    win.wait(lambda: win.later.items)
+    assert [title for title, _ in later(win)] == ["a"] and not win.add_button.isEnabled()
+    assert win.later_links.text().split() == links.split()[1:]
+    allowed.release(2)
+    win.wait(win.add_button.isEnabled)
+    assert [title for title, _ in later(win)] == ["a", "b", "c"] and not win.later_links.text()
+
+
+def test_checking_stops_after_two_blocked_links_in_a_row(win, monkeypatch):
+    tried = []
+
+    def lookup(url):
+        tried.append(url[-1])
+        if url[-1] in "xyz":
+            raise downloader.DownloadError("Sign in to confirm you’re not a bot")
+        return [Item(url[-1], url[-1], 60)]
+
+    monkeypatch.setattr(downloader, "lookup", lookup)
+    links = [f"https://youtu.be/{i}" for i in "xayzbc"]
+    win.links.setPlainText("\n".join(links))
+    win.wait(lambda: win.main.items and not win.main.checking)
+    assert tried == list("xayz") and titles(win) == ["a"] and win.main.button.isEnabled()
+    assert "Stopped early. 2 of 6 links not checked" in win.main.detail.text()
+    assert win.links.toPlainText().split() == links
+
+    tried.clear()
+    win.later_links.setText(" ".join(links))
+    win.look_up_later()
+    win.wait(win.add_button.isEnabled)
+    assert tried == list("xyz") and [title for title, _ in later(win)] == ["a"]  # a was already known
+    assert win.later_links.text().split() == [url for url in links if url[-1] != "a"]
+
+
+def test_the_main_list_can_be_cleared(mixed):
+    mixed.main.clear_button.click()
+    assert not titles(mixed) and not mixed.links.toPlainText()
+    assert not mixed.main.clear_button.isEnabled() and not mixed.main.button.isEnabled()
+
+
 def test_adding_links_to_download_later(mixed, monkeypatch):
     found = downloader.lookup
 
-    def lookup(url, whole):
-        assert not whole
+    def lookup(url):
         if "broken" in url:
             raise AppError("No luck")
-        return found(url, whole)
+        return found(url)
 
     monkeypatch.setattr(downloader, "lookup", lookup)
     mixed.later_links.setText(f"{PLAYLIST}\nhttps://youtu.be/d https://youtu.be/broken hello")
@@ -352,7 +422,7 @@ def test_downloading_from_saved_for_later(mixed, monkeypatch):
     mixed.save_for_later([1, 2, 3])
     mixed.download(mixed.later, [2])
     assert mixed.later.button.text() == "Cancel" and not mixed.main.button.isEnabled()
-    assert not mixed.add_box.isEnabled() and not mixed.clear_button.isEnabled()
+    assert not mixed.add_box.isEnabled() and not mixed.later.clear_button.isEnabled()
     mixed.wait(lambda: not mixed.worker)
     assert downloads == ["c"] and later(mixed) == [("A", ""), ("B", "")]
     assert mixed.main.button.isEnabled() and mixed.later.detail.text().startswith("Saved 1 of 1")
@@ -368,10 +438,10 @@ def test_clearing_the_list_asks_first(mixed, monkeypatch):
     mixed.save_for_later([0])
     answers = [window.QMessageBox.No, window.QMessageBox.Yes]
     monkeypatch.setattr(window.QMessageBox, "question", lambda *args: answers.pop(0))
-    mixed.clear_button.click()
+    mixed.later.clear_button.click()
     assert len(later(mixed)) == 1
-    mixed.clear_button.click()
-    assert not later(mixed) and not mixed.clear_button.isEnabled() and not mixed.later.button.isEnabled()
+    mixed.later.clear_button.click()
+    assert not later(mixed) and not mixed.later.clear_button.isEnabled() and not mixed.later.button.isEnabled()
     assert not window.Window().later.items
 
 
@@ -380,14 +450,14 @@ def test_quitting_saves_the_rest_for_later(win, monkeypatch):
     monkeypatch.setattr(downloader, "download", lambda *args: None)
     monkeypatch.setattr(window.QMessageBox, "question", lambda *args: window.QMessageBox.Yes)
     win.links.setPlainText("https://youtu.be/a")
-    win.wait(lambda: win.main.items)
+    win.wait(lambda: win.main.items and not win.main.checking)
     win.main.button.click()
     win.close()
     assert [i.id for i in window.Window().later.items] == ["b"]
 
 
 def test_the_table_follows_the_download_and_counts_songs(win, monkeypatch):
-    monkeypatch.setattr(downloader, "lookup", lambda url, whole: [Item(str(n), str(n), 60) for n in range(100)])
+    monkeypatch.setattr(downloader, "lookup", lambda url: [Item(str(n), str(n), 60) for n in range(100)])
     win.main.look_around.setInterval(300)
     reached = 0
 
@@ -404,7 +474,7 @@ def test_the_table_follows_the_download_and_counts_songs(win, monkeypatch):
     monkeypatch.setattr(downloader, "download", wait_at_60)
     win.show()
     win.links.setPlainText("https://youtu.be/a")
-    win.wait(lambda: win.main.items)
+    win.wait(lambda: win.main.items and not win.main.checking)
     win.main.button.click()
 
     def in_view():
@@ -420,7 +490,7 @@ def test_the_table_follows_the_download_and_counts_songs(win, monkeypatch):
 
     win.main.button.click()
     win.wait(lambda: not win.worker)
-    assert not win.main.count.text()
+    assert win.main.progress.isHidden()
     win.main.table.verticalScrollBar().setValue(0)
     assert not win.main.look_around.isActive()  # free to scroll again
 
@@ -429,7 +499,7 @@ def test_both_tabs_change_the_same_settings(win, monkeypatch):
     outputs = []
     monkeypatch.setattr(downloader, "download", lambda item, folder, fmt, quality, *args: outputs.append((fmt, quality)))
     win.links.setPlainText("https://youtu.be/a")
-    win.wait(lambda: win.main.items)
+    win.wait(lambda: win.main.items and not win.main.checking)
     win.save_for_later([0])
     win.later_settings.qualities.buttons()[2].click()
     assert win.main_settings.qualities.checkedButton().objectName() == "High"
