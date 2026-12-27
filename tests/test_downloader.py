@@ -1,3 +1,8 @@
+import json
+import subprocess
+import time
+import wave
+
 import pytest
 from yt_dlp.utils import DownloadCancelled, DownloadError
 
@@ -66,6 +71,11 @@ def test_free_path_never_overwrites(tmp_path):
     ("[Errno 28] No space left on device", "disk"),
     ("Unsupported URL: https://x", "Copy it again"),
     ("something new", "Check for Updates"),
+    ("This content isn't available, try again later. The current session has been rate-limited by YouTube", "blocking"),
+    ("Unable to download API page: HTTP Error 429: Too Many Requests", "blocking"),
+    ("Video unavailable. YouTube is requiring a captcha challenge before playback", "blocking"),
+    ("Requested format is not available. Use --list-formats", "Check for Updates"),
+    ("[Errno 2] No such file or directory: '/Volumes/Gone/.yt-mp3-x'", "folder is missing"),
 ])
 def test_friendly_errors(raw, expected):
     assert expected in downloader.friendly_error(DownloadError(raw))
@@ -95,6 +105,70 @@ def test_only_a_block_is_retried_with_another_player(monkeypatch, problem, clien
         with pytest.raises(DownloadError):
             downloader.lookup("https://youtu.be/a")
     assert used == clients
+
+
+def test_a_failed_second_try_does_not_hide_the_block(monkeypatch):
+    def extract_info(ydl, url, download):
+        embedded = "extractor_args" in ydl.params
+        raise DownloadError("Video unavailable" if embedded else "Sign in to confirm you’re not a bot")
+
+    monkeypatch.setattr(downloader.yt_dlp.YoutubeDL, "extract_info", extract_info)
+    with pytest.raises(DownloadError) as error:
+        downloader.lookup("https://youtu.be/a")
+    assert downloader.friendly_error(error.value) == downloader.BLOCKED_MESSAGE
+
+
+@pytest.fixture
+def youtube(monkeypatch):
+    """Every video is one second of silence."""
+    def extract(url, options, download):
+        with wave.open(options["outtmpl"] % {"ext": "wav"}, "wb") as audio:
+            audio.setparams((1, 2, 8000, 0, "NONE", ""))
+            audio.writeframes(bytes(16000))
+        return {"title": "A - Song (Official Video)", "channel": "A", "categories": ["Music"]}
+
+    monkeypatch.setattr(downloader, "_extract", extract)
+
+
+@pytest.mark.skipif(not (downloader.tools_dir() / "ffmpeg").exists(), reason="run packaging/tools.sh first")
+def test_download_names_tags_and_never_overwrites(youtube, tmp_path):
+    tmp_path = tmp_path / "100%(live) a%%b"  # yt-dlp has its own meaning for these
+    tmp_path.mkdir()
+
+    def save(item, fmt="mp3"):
+        return downloader.download(item, tmp_path, fmt, "Low", lambda part: None, lambda: False)
+
+    def details(path):
+        probe = [downloader.tools_dir() / "ffprobe", "-v", "error", "-of", "json", "-show_format", "-show_streams", path]
+        return json.loads(subprocess.check_output(probe))
+
+    first = save(Item("a", "x", 1))
+    assert first == tmp_path / "Song - A.mp3" and save(Item("a", "x", 1)) == tmp_path / "Song - A (2).mp3"
+    sound = details(first)
+    assert (sound["format"]["tags"]["title"], sound["format"]["tags"]["artist"]) == ("Song", "A")
+    assert (sound["streams"][0]["codec_name"], sound["streams"][0]["bit_rate"]) == ("mp3", "96000")
+
+    edited = save(Item("a", "x", 1, "My playlist", "Mine", "Me", True), "wav")
+    assert edited == tmp_path / "My playlist" / "Mine - Me.wav"
+    sound = details(edited)
+    assert (sound["format"]["tags"]["title"], sound["format"]["tags"]["artist"]) == ("Mine", "Me")
+    assert (sound["streams"][0]["sample_rate"], sound["streams"][0]["channels"]) == ("44100", 2)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["My playlist", "Song - A (2).mp3", "Song - A.mp3"]
+
+
+@pytest.mark.parametrize("script, error", [("exec sleep 30", DownloadCancelled), ("echo No space left >&2; exit 1", RuntimeError)])
+def test_a_conversion_can_be_cancelled_or_fail(youtube, tmp_path, monkeypatch, script, error):
+    tools, music = tmp_path / "tools", tmp_path / "music"
+    tools.mkdir()
+    music.mkdir()
+    (tools / "ffmpeg").write_text(f"#!/bin/sh\ntouch '{tools}/started'\n{script}\n")
+    (tools / "ffmpeg").chmod(0o755)
+    monkeypatch.setattr(downloader, "tools_dir", lambda: tools)
+    start = time.time()
+    with pytest.raises(error) as problem:
+        downloader.download(Item("a", "A", 1), music, "mp3", "Low", print, (tools / "started").exists)
+    assert time.time() - start < 5 and not list(music.iterdir())
+    assert error is DownloadCancelled or downloader.friendly_error(problem.value) == "Your disk is full."
 
 
 def test_cancel_saves_nothing(tmp_path):

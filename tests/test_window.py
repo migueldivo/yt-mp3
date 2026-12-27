@@ -6,6 +6,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 import pytest
 from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QToolButton
 
@@ -309,12 +310,12 @@ def test_saving_for_later_survives_a_restart_and_new_links(mixed, monkeypatch):
 
 
 def test_saving_a_song_again_keeps_the_edited_names(mixed, monkeypatch):
-    mixed.put_later(Item("a", "A", 60))
+    mixed.put_later([(Item("a", "A", 60), "", "")])
     rename(monkeypatch, "Song", "Me")
     mixed.edit_track(mixed.main, 0)
     mixed.save_for_later([0])
     assert later(mixed) == [("Song - Me", "")]
-    mixed.put_later(Item("a", "A", 60))  # an unedited copy doesn't undo that
+    mixed.put_later([(Item("a", "A", 60), "", "")])  # an unedited copy doesn't undo that
     assert later(mixed) == [("Song - Me", "")]
     assert window.Window().later.items[0].artist == "Me"
 
@@ -356,6 +357,49 @@ def test_tracks_show_up_while_other_links_are_checked(win, monkeypatch):
     allowed.release(2)
     win.wait(win.add_button.isEnabled)
     assert [title for title, _ in later(win)] == ["a", "b", "c"] and not win.later_links.text()
+
+
+def test_youtube_gets_one_request_at_a_time(win, monkeypatch):
+    calls, busy = [], threading.Lock()
+
+    def request(name):
+        assert busy.acquire(blocking=False), "two at once"
+        calls.append(name)
+        time.sleep(0.2)
+        busy.release()
+
+    def lookup(url):
+        request(url[-1])
+        return [Item(url[-1], url[-1], 60)]
+
+    monkeypatch.setattr(downloader, "lookup", lookup)
+    monkeypatch.setattr(downloader, "download", lambda item, *args: request(item.id))
+    win.put_later([(Item(i, i, 60), "", "") for i in "xy"])
+    win.typing.setInterval(0)
+    win.later_links.setText("https://youtu.be/z")
+    win.look_up_later()
+    for text in ("a", "ab", "abc"):  # links pasted one after another
+        win.links.setPlainText("\n".join(f"https://youtu.be/{i}" for i in text))
+        win.wait(lambda: win.main.checking.startswith("Checking link "))
+    win.download(win.later)
+    win.wait(lambda: not (win.main.checking or win.worker) and win.add_button.isEnabled())
+    assert [title for title, _ in later(win)] == ["z"]  # x and y are saved
+    assert titles(win) == ["a", "b", "c"] and sorted(calls) == list("abcxyz")
+    assert not win.main.problems and not win.later.problems
+
+
+def test_hints_stay_readable_when_the_colors_change(win):
+    app, before = QApplication.instance(), QApplication.palette()
+    try:
+        for color in ("#222222", "#eeeeee"):
+            app.setPalette(QPalette(QColor(color)))
+            app.processEvents()
+            for field in (win.links, win.later_links):
+                palette = field.palette()
+                hint, background = palette.color(QPalette.PlaceholderText), palette.color(QPalette.Base)
+                assert abs(hint.lightness() - background.lightness()) > 200
+    finally:
+        app.setPalette(before)
 
 
 def test_checking_stops_after_two_blocked_links_in_a_row(win, monkeypatch):
@@ -412,6 +456,16 @@ def test_the_main_list_can_be_cleared(mixed):
     mixed.main.clear_button.click()
     assert not titles(mixed) and not mixed.links.toPlainText()
     assert not mixed.main.clear_button.isEnabled() and not mixed.main.button.isEnabled()
+
+
+@pytest.mark.parametrize("text", ['[{"id": "a"', '[{"id": "a", "title": "A", "duration": 1, "new": 1}]', "5"])
+def test_an_unreadable_list_does_not_stop_the_app(win, text):
+    win.settings.setValue("later", text)
+    again = window.Window()
+    assert not again.later.items and again.settings.value("later_unreadable") == text
+    again.put_later([(Item("a", "A", 60), "", "")])
+    again.later_changed()
+    assert [i.id for i in window.Window().later.items] == ["a"]
 
 
 def test_adding_links_to_download_later(mixed, monkeypatch):

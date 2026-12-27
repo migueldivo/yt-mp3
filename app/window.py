@@ -386,6 +386,7 @@ class Window(QWidget):
         self.removed = set()  # (url, video id) of unwanted playlist tracks
         self.edits = {}  # (video id, playlist folder) -> edited item
         self.request = 0
+        self.one_request = threading.Lock()  # link checks and downloads run in threads, but YouTube gets one at a time
         self.folder = self.settings.value("folder", "")
         self.format = self.settings.value("format", "mp3")
         self.quality = self.settings.value("quality", "Medium")
@@ -408,8 +409,14 @@ class Window(QWidget):
         self.typing = QTimer(self, singleShot=True, interval=600)
         self.typing.timeout.connect(self.look_up)
         self.links.textChanged.connect(self.links_changed)
-        for item in json.loads(self.settings.value("later", "[]")):
-            self.later.add(Item(**item))
+        saved = self.settings.value("later", "[]")
+        try:
+            items = [Item(**item) for item in json.loads(saved)]
+        except (TypeError, ValueError):  # damaged, or from a newer version of the app
+            self.settings.setValue("later_unreadable", saved)
+            items = []
+        for item in items:
+            self.later.add(item)
         self.settings_changed()
         self.later_changed()
 
@@ -446,6 +453,7 @@ class Window(QWidget):
         self.update_label = QLabel()
         self.update_label.hide()
         self.build_menu()
+        self.darken_hints()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 12, 20, 20)
@@ -469,7 +477,6 @@ class Window(QWidget):
             "For several links, put each one on its own line")
         self.links.setAccessibleName("YouTube links")
         self.links.setFixedHeight(88)
-        self.darken_hint(self.links)
         self.link_box = QWidget()
         box = QVBoxLayout(self.link_box)
         box.setContentsMargins(0, 0, 0, 0)
@@ -484,7 +491,6 @@ class Window(QWidget):
         self.later_links = QLineEdit(placeholderText="Paste video or playlist links here")
         self.later_links.setAccessibleName("YouTube links to save for later")
         self.later_links.returnPressed.connect(self.look_up_later)
-        self.darken_hint(self.later_links)
         self.add_button = QPushButton("Add")
         self.add_button.clicked.connect(self.look_up_later)
         self.add_box = QWidget()
@@ -496,12 +502,18 @@ class Window(QWidget):
         self.later_settings = SettingsForm(self)
         self.later.lay_out(self.add_box, self.later_settings)
 
-    def darken_hint(self, field):
-        palette = field.palette()  # the default hint is too faint to read
-        hint = palette.color(QPalette.Text)
-        hint.setAlphaF(0.65)
-        palette.setColor(QPalette.PlaceholderText, hint)
-        field.setPalette(palette)
+    def darken_hints(self):
+        hint = QApplication.palette().color(QPalette.Text)
+        hint.setAlphaF(0.65)  # the default hint is too faint to read
+        for field in (self.links, self.later_links):
+            palette = field.palette()
+            palette.setColor(QPalette.PlaceholderText, hint)
+            field.setPalette(palette)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.PaletteChange:  # macOS switched to dark or light
+            self.darken_hints()
+        super().changeEvent(event)
 
     def start(self):
         """Things that happen once the window is visible."""
@@ -552,40 +564,46 @@ class Window(QWidget):
             self.keep_later()
 
     def remove_track(self, row):
-        self.take_track(row)
+        self.take_tracks([row])
         self.main.show_summary()
 
-    def take_track(self, row):
-        """Remove a track from the main list, and make sure its link doesn't bring it back."""
-        item = self.main.take(row)
-        self.edits.pop((item.id, item.folder), None)
+    def take_tracks(self, rows):
+        """Remove tracks from the main list, and make sure their links don't bring them back."""
+        items = [self.main.take(row) for row in sorted(rows, reverse=True)]
+        gone = {(item.id, item.folder) for item in items}
+        for key in gone:
+            self.edits.pop(key, None)
         text = self.links.toPlainText()
-        sources = [url for url in downloader.parse_links(text)[0]
-                   if any((i.id, i.folder) == (item.id, item.folder) for i in self.found.get(url, []))]
-        if item.folder:
-            self.removed.update((url, item.id) for url in sources)
-        else:
+        videos = []  # links to only one of these tracks, not to a playlist
+        for url in downloader.parse_links(text)[0]:
+            for item in self.found.get(url, []):
+                if (item.id, item.folder) in gone:
+                    if item.folder:
+                        self.removed.add((url, item.id))
+                    else:
+                        videos.append(url)
+        if videos:
             with QSignalBlocker(self.links):  # the other tracks don't need another lookup
-                self.links.setPlainText(downloader.without_links(text, sources))
+                self.links.setPlainText(downloader.without_links(text, videos))
 
     # Saved for later
 
     def save_for_later(self, rows):
         """Move tracks from the main list, with what is known about why they aren't saved."""
-        for row in rows:
-            self.put_later(self.main.items[row], *self.main.status(row))
-        for row in reversed(rows):
-            self.take_track(row)
+        self.put_later([(self.main.items[row], *self.main.status(row)) for row in rows])
+        self.take_tracks(rows)
         self.main.show_summary()
         self.later_changed()
 
-    def put_later(self, item, status="", error=""):
-        for row, old in enumerate(self.later.items):
-            if (old.id, old.folder) == (item.id, item.folder):
-                if item.edited:  # keep the names the user typed last
-                    self.later.rename(row, item)
-                return
-        self.later.add(item, status, error)
+    def put_later(self, tracks):
+        """Each track is (item, status, error)."""
+        rows = {(item.id, item.folder): row for row, item in enumerate(self.later.items)}
+        for item, status, error in tracks:
+            row = rows.setdefault((item.id, item.folder), len(self.later.items))
+            if row == len(self.later.items):
+                self.later.add(item, status, error)
+            elif item.edited:  # keep the names the user typed last
+                self.later.rename(row, item)
 
     def keep_later(self):
         """Remember the list for the next launch, without what is already saved."""
@@ -635,8 +653,7 @@ class Window(QWidget):
         threading.Thread(target=work, daemon=True).start()
 
     def add_later(self, items, problems, rest, finished):
-        for item in items:
-            self.put_later(item)
+        self.put_later([(item, "", "") for item in items])
         self.later.problems = problems
         self.later_links.setText(rest)
         if finished:
@@ -681,21 +698,27 @@ class Window(QWidget):
                 self.found[url] = downloader.lookup(url)
             return self.found[url], ""
         except Exception as error:
-            return [], f"{downloader.friendly_error(error)} ({url})"
+            message = downloader.friendly_error(error)
+            again = " Then paste it again." if message in downloader.TEMPORARY else ""
+            return [], f"{message}{again} ({url})"
 
-    def check(self, links, problems):
+    def check(self, links, problems, wanted=lambda: True):
         """Find the links one at a time, and stop when YouTube blocks two in a row. Runs in a thread.
 
+        Also stops when wanted() is no longer true.
         Yields (link, items, whether it worked, whether it was the last), and adds to the problems."""
         blocked = 0
         for n, url in enumerate(links, 1):
-            found, problem = self.find(url)
+            with self.one_request:
+                if not wanted():
+                    return
+                found, problem = self.find(url)
             if problem:
                 problems.append(problem)
             blocked = blocked + 1 if problem.startswith(downloader.BLOCKED_MESSAGE) else 0
             left = len(links) - n
             if blocked == 2 and left:
-                problems.insert(0, f"{STOPPED}{left} of {len(links)} links not checked. Try them again later")
+                problems.insert(0, f"{STOPPED}{left} of {len(links)} links not checked. Paste them again later")
             yield url, found, not problem, blocked == 2 or not left
             if blocked == 2:
                 return
@@ -712,9 +735,8 @@ class Window(QWidget):
 
         def work():
             seen = set()  # a track can be behind several links
-            for n, (url, found, _, last) in enumerate(self.check(links, problems), 1):
-                if request != self.request:
-                    return
+            checks = self.check(links, problems, lambda: request == self.request)
+            for n, (url, found, _, last) in enumerate(checks, 1):
                 items = [i for i in dict.fromkeys(found) if i not in seen and (url, i.id) not in removed]
                 seen.update(items)
                 self.signals.looked_up.emit(request, items, list(problems), len(links) if last else n, len(links))
@@ -772,10 +794,11 @@ class Window(QWidget):
                 break
             error = ""
             try:
-                downloader.download(
-                    item, *output,
-                    lambda part, n=n: self.signals.progress.emit(n, part),
-                    self.cancel.is_set)
+                with self.one_request:
+                    downloader.download(
+                        item, *output,
+                        lambda part, n=n: self.signals.progress.emit(n, part),
+                        self.cancel.is_set)
             except DownloadCancelled:
                 break
             except Exception as problem:
@@ -876,6 +899,7 @@ class Window(QWidget):
 
     def check_updates(self, asked):
         self.show_update("Checking for updates…", asked)
+
         def work():
             release = updater.latest_release()
             if not release:

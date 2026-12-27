@@ -1,5 +1,6 @@
 """Links, size estimates and downloads. No UI code in here."""
 import re
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ _MUSIC_TITLE = re.compile(r"\boffici?al\s+(?:(?:music|lyrics?)\s+)?(?:video|audi
 BLOCKED_MESSAGE = "YouTube is blocking this connection. Try another network, such as your phone's hotspot."
 OFFLINE_MESSAGE = "Can't reach YouTube. Check your internet connection."
 TEMPORARY = BLOCKED_MESSAGE, OFFLINE_MESSAGE  # worth another try later
+UPDATE_MESSAGE = "Something went wrong. Choose “Check for Updates…” in the yt-mp3 menu, then try again."
 LIVE_MESSAGE = "This is a live or upcoming video. Try again once it has finished."
 
 
@@ -133,10 +135,14 @@ def _extract(url, options, download):
     except DownloadError as error:
         if "not a bot" not in str(error):
             raise
+        blocked = error
     # Blocks often spare this player. It isn't the first choice because its audio is only 128 kbps
     embedded = {"youtube": {"player_client": ["web_embedded"]}}
-    with yt_dlp.YoutubeDL({**options, "extractor_args": embedded}) as ydl:
-        return ydl.extract_info(url, download=download)
+    try:
+        with yt_dlp.YoutubeDL({**options, "extractor_args": embedded}) as ydl:
+            return ydl.extract_info(url, download=download)
+    except DownloadError:  # often only that the video can't be embedded, which would hide the block
+        raise blocked
 
 
 def lookup(url):
@@ -223,6 +229,28 @@ def free_path(folder, name, ext):
     return path
 
 
+def _convert(source, result, fmt, quality, names, cancelled):
+    """Run ffmpeg. yt-dlp could do it, but then a long video can't be cancelled while it converts."""
+    codec = [] if fmt == "wav" else ["-codec:a", "libmp3lame", "-b:a", f"{QUALITIES[quality]}k"]
+    tags = []
+    for key, value in zip(("title", "artist"), names):
+        tags += ["-metadata", f"{key}={value}".replace("\0", "")]
+    process = subprocess.Popen(
+        [tools_dir() / "ffmpeg", "-v", "error", "-i", source, "-vn", *codec, "-ar", "44100", "-ac", "2", *tags, result],
+        stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    while True:
+        try:
+            problem = process.communicate(timeout=0.2)[1]
+            break
+        except subprocess.TimeoutExpired:
+            if cancelled():
+                process.kill()
+                process.communicate()
+                raise DownloadCancelled()
+    if process.returncode:
+        raise RuntimeError(problem.decode(errors="replace"))
+
+
 def download(item, destination, fmt, quality, on_progress, cancelled):
     """Save one item as audio and return its path.
 
@@ -241,14 +269,6 @@ def download(item, destination, fmt, quality, on_progress, cancelled):
         elif total:
             on_progress(min(status.get("downloaded_bytes", 0) / total, 0.99))
 
-    convert = ["-ar", "44100", "-ac", "2"]
-
-    def add_tags(status):  # yt-dlp reads convert after this, when the conversion starts
-        if status["status"] == "started" and "-metadata" not in convert:
-            names = (item.song, item.artist) if item.edited else song_and_artist(status["info_dict"])
-            for key, value in zip(("title", "artist"), names):
-                convert.extend(["-metadata", f"{key}={value}".replace("\0", "")])
-
     check()
     # Work in a hidden folder on the same disk: a cancelled or failed download leaves
     # nothing behind, and the final rename can't produce a half-written file
@@ -257,31 +277,31 @@ def download(item, destination, fmt, quality, on_progress, cancelled):
             # 93 is a small video with the same 128 kbps sound as the HD ones, for when there is no audio alone
             format="bestaudio/93/best",
             noplaylist=True,
-            outtmpl=str(Path(tmp) / "audio.%(ext)s"),
+            outtmpl=tmp.replace("%", "%%") + "/audio.%(ext)s",  # yt-dlp reads % as a code
             match_filter=match_filter_func("!is_live"),
             progress_hooks=[hook],
-            postprocessor_hooks=[add_tags],
-            postprocessors=[{
-                "key": "FFmpegExtractAudio",
-                "preferredcodec": fmt,
-                "preferredquality": None if fmt == "wav" else str(QUALITIES[quality]),
-            }],
-            postprocessor_args={"extractaudio": convert},
         )
         info = _extract(f"https://www.youtube.com/watch?v={item.id}", options, download=True)
         check()
-        result = Path(tmp) / f"audio.{fmt}"
-        if not result.exists():
+        source = next(Path(tmp).glob("audio.*"), None)
+        if not source:
             raise AppError(LIVE_MESSAGE)
+        result = Path(tmp) / f"result.{fmt}"
+        names = (item.song, item.artist) if item.edited else song_and_artist(info)
+        _convert(source, result, fmt, quality, names, cancelled)
         folder = Path(destination) / item.folder
         folder.mkdir(parents=True, exist_ok=True)
-        name = safe_name(full_name(item.song, item.artist)) if item.edited else file_name(info)
+        name = safe_name(full_name(*names)) if item.edited else file_name(info)
         return result.rename(free_path(folder, name, fmt))
 
 
 # First match wins, so specific messages come before general ones
 _ERRORS = [
     ("not a bot", BLOCKED_MESSAGE),
+    ("rate-limited", BLOCKED_MESSAGE),
+    ("error 429", BLOCKED_MESSAGE),
+    ("captcha", BLOCKED_MESSAGE),
+    ("requested format", UPDATE_MESSAGE),  # YouTube changed, and yt-dlp can't find the audio anymore
     ("confirm your age", "This video is age-restricted and can't be downloaded."),
     ("age-restricted", "This video is age-restricted and can't be downloaded."),
     ("private", "This video or playlist is private."),
@@ -301,6 +321,7 @@ _ERRORS = [
     ("http error 400", "This link doesn't work. Copy it again."),
     ("http error 404", "This link doesn't work. Copy it again."),
     ("no space left", "Your disk is full."),
+    ("no such file", "The save folder is missing. Choose it again."),
     ("permission denied", "The app isn't allowed to save in this folder. Choose another one."),
     ("operation not permitted", "The app isn't allowed to save in this folder. Choose another one."),
     ("read-only file system", "The app isn't allowed to save in this folder. Choose another one."),
@@ -319,4 +340,4 @@ def friendly_error(error):
     for needle, message in _ERRORS:
         if needle in text:
             return message
-    return "Something went wrong. Choose “Check for Updates…” in the yt-mp3 menu, then try again."
+    return UPDATE_MESSAGE

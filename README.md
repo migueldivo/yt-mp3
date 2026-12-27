@@ -78,6 +78,9 @@ uv pip install -r requirements-dev.txt
 ./packaging/build.sh                   # make the .app and .dmg for this Mac's CPU
 ```
 
+After changing a version in `packaging/tools.sh`, or if one of its downloads was interrupted, delete `vendor/`.
+Otherwise the old files are used.
+
 YouTube changes often, and yt-dlp releases follow. The app offers new yt-dlp versions from
 PyPI and, if the user agrees, uses them from the next launch.
 
