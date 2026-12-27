@@ -75,6 +75,28 @@ def test_app_errors_are_shown_as_they_are():
     assert downloader.friendly_error(AppError("Plain words")) == "Plain words"
 
 
+@pytest.mark.parametrize("problem, clients", [
+    ("Sign in to confirm you’re not a bot", [None, ["web_embedded"]]),
+    ("Private video", [None]),
+])
+def test_only_a_block_is_retried_with_another_player(monkeypatch, problem, clients):
+    used = []
+
+    def extract_info(ydl, url, download):
+        used.append(ydl.params.get("extractor_args", {}).get("youtube", {}).get("player_client"))
+        if used[-1]:
+            return {"id": "a", "title": "Song"}
+        raise DownloadError(problem)
+
+    monkeypatch.setattr(downloader.yt_dlp.YoutubeDL, "extract_info", extract_info)
+    if len(clients) == 2:
+        assert downloader.lookup("https://youtu.be/a", False)[0].title == "Song"
+    else:
+        with pytest.raises(DownloadError):
+            downloader.lookup("https://youtu.be/a", False)
+    assert used == clients
+
+
 def test_cancel_saves_nothing(tmp_path):
     with pytest.raises(DownloadCancelled):
         downloader.download(Item("a", "A", 1), tmp_path, "mp3", "Low", print, lambda: True)

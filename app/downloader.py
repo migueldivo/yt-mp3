@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import yt_dlp
-from yt_dlp.utils import DownloadCancelled, match_filter_func, sanitize_filename
+from yt_dlp.utils import DownloadCancelled, DownloadError, match_filter_func, sanitize_filename
 
 # YouTube's own audio is about 128-160 kbps, so more than 192 only makes bigger files
 QUALITIES = {"Low": 96, "Medium": 128, "High": 192}
@@ -29,6 +29,9 @@ _PART = re.compile(
 _FEATURING = re.compile(
     r"\s*(?:[(\[]|(?![^(\[]*[)\]]))\b(?:ft|feat|featuring)\b\.?\s+([^()\[\]|]+?)(?:[)\]]|(?=\s+(?:[-–—(\[|]|live\b)|$))", re.I)
 _MUSIC_TITLE = re.compile(r"\boffici?al\s+(?:(?:music|lyrics?)\s+)?(?:video|audio|visuali[sz]er)\b", re.I)
+BLOCKED_MESSAGE = "YouTube is blocking this connection. Try another network, such as your phone's hotspot."
+OFFLINE_MESSAGE = "Can't reach YouTube. Check your internet connection."
+TEMPORARY = BLOCKED_MESSAGE, OFFLINE_MESSAGE  # worth another try later
 LIVE_MESSAGE = "This is a live or upcoming video. Try again once it has finished."
 
 
@@ -122,22 +125,35 @@ def _options(**extra):
     }
 
 
+def _extract(url, options, download):
+    """yt-dlp's details about a link. Retries as an embedded player if YouTube blocks the connection."""
+    try:
+        with yt_dlp.YoutubeDL(options) as ydl:
+            return ydl.extract_info(url, download=download)
+    except DownloadError as error:
+        if "not a bot" not in str(error):
+            raise
+    # Blocks often spare this player. It isn't the first choice because its audio is only 128 kbps
+    embedded = {"youtube": {"player_client": ["web_embedded"]}}
+    with yt_dlp.YoutubeDL({**options, "extractor_args": embedded}) as ydl:
+        return ydl.extract_info(url, download=download)
+
+
 def lookup(url, whole_playlist):
     """Return the Items behind a link without downloading any audio."""
     options = _options(extract_flat="in_playlist", noplaylist=not whole_playlist)
-    with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info(url, download=False)
-        if info.get("_type") != "playlist":
-            if info.get("live_status") in ("is_live", "is_upcoming"):
-                raise AppError(LIVE_MESSAGE)
-            return [Item(info["id"], info["title"], info.get("duration"), "", *song_and_artist(info))]
-        folder = safe_name(info.get("title") or "Playlist")
-        items = [
-            # YouTube doesn't say what kind of video these are, so the names assume music
-            Item(e["id"], e.get("title") or e["id"], e.get("duration"), folder,
-                 *song_and_artist({**e, "categories": ["Music"]}))
-            for e in info["entries"] if e
-        ]
+    info = _extract(url, options, download=False)
+    if info.get("_type") != "playlist":
+        if info.get("live_status") in ("is_live", "is_upcoming"):
+            raise AppError(LIVE_MESSAGE)
+        return [Item(info["id"], info["title"], info.get("duration"), "", *song_and_artist(info))]
+    folder = safe_name(info.get("title") or "Playlist")
+    items = [
+        # YouTube doesn't say what kind of video these are, so the names assume music
+        Item(e["id"], e.get("title") or e["id"], e.get("duration"), folder,
+             *song_and_artist({**e, "categories": ["Music"]}))
+        for e in info["entries"] if e
+    ]
     if not items:
         raise AppError("This playlist is empty.")
     return items
@@ -236,7 +252,8 @@ def download(item, destination, fmt, quality, on_progress, cancelled):
     # nothing behind, and the final rename can't produce a half-written file
     with tempfile.TemporaryDirectory(dir=destination, prefix=".yt-mp3-") as tmp:
         options = _options(
-            format="bestaudio/best",
+            # 93 is a small video with the same 128 kbps sound as the HD ones, for when there is no audio alone
+            format="bestaudio/93/best",
             noplaylist=True,
             outtmpl=str(Path(tmp) / "audio.%(ext)s"),
             match_filter=match_filter_func("!is_live"),
@@ -249,8 +266,7 @@ def download(item, destination, fmt, quality, on_progress, cancelled):
             }],
             postprocessor_args={"extractaudio": convert},
         )
-        with yt_dlp.YoutubeDL(options) as ydl:
-            info = ydl.extract_info(f"https://www.youtube.com/watch?v={item.id}")
+        info = _extract(f"https://www.youtube.com/watch?v={item.id}", options, download=True)
         check()
         result = Path(tmp) / f"audio.{fmt}"
         if not result.exists():
@@ -263,7 +279,7 @@ def download(item, destination, fmt, quality, on_progress, cancelled):
 
 # First match wins, so specific messages come before general ones
 _ERRORS = [
-    ("not a bot", "YouTube is blocking this connection for now. Wait an hour or try another network."),
+    ("not a bot", BLOCKED_MESSAGE),
     ("confirm your age", "This video is age-restricted and can't be downloaded."),
     ("age-restricted", "This video is age-restricted and can't be downloaded."),
     ("private", "This video or playlist is private."),
@@ -286,11 +302,11 @@ _ERRORS = [
     ("permission denied", "The app isn't allowed to save in this folder. Choose another one."),
     ("operation not permitted", "The app isn't allowed to save in this folder. Choose another one."),
     ("read-only file system", "The app isn't allowed to save in this folder. Choose another one."),
-    ("resolve host", "Can't reach YouTube. Check your internet connection."),
-    ("nodename nor servname", "Can't reach YouTube. Check your internet connection."),
-    ("network is unreachable", "Can't reach YouTube. Check your internet connection."),
-    ("timed out", "Can't reach YouTube. Check your internet connection."),
-    ("connection", "Can't reach YouTube. Check your internet connection."),
+    ("resolve host", OFFLINE_MESSAGE),
+    ("nodename nor servname", OFFLINE_MESSAGE),
+    ("network is unreachable", OFFLINE_MESSAGE),
+    ("timed out", OFFLINE_MESSAGE),
+    ("connection", OFFLINE_MESSAGE),
 ]
 
 
